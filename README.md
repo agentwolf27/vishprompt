@@ -292,3 +292,6 @@ MIT. See [LICENSE](LICENSE).
 
 `main` receives only `dev`. Feature branches start from the latest `dev` and return to it by
 pull request after a rebase. Branches are never deleted.
+
+The rest of the house rules (tests, PROGRESS entries, decisions, secrets) are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
