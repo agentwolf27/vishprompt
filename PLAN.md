@@ -16,7 +16,7 @@ Tick one only when its VERIFY passes, not when someone says it is done.
 - [x] Hold-to-talk loop with on-device Parakeet v3 transcription and paste-back — `make verify-stt`
 - [x] Prompt compiler with destination detection, guardrails, raw fallback — `make test`
 - [x] Repository vocabulary and workspace context harvesting — `make test`
-- [x] The unit test suite passes (README cites 177; not independently counted) — `make test`
+- [x] The unit test suite passes (633 executed, 0 failures, at the last recorded run: PROGRESS.md, 2026-10-26) — `make test`
 - [x] Audit fixes: crash trap, Right-Option key mapping, clipboard restore, probe hang — `test -f VishPrompt/Core/Audio/ObjCException.m`
 - [x] Live streaming transcript preview while speaking — `test -f VishPrompt/Core/STT/StreamingTranscriber.swift`
 - [-] Streamed transcript replaces the batch model — evaluated in 14f55cf and declined: accuracy wins a trade that costs 80 ms

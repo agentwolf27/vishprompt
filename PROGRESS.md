@@ -641,3 +641,33 @@ Evidence: `make test-class C=TapFalseTriggerTests` — passed (4 tests), with
 sample clock), the gate logic at its edges, the warning's numbers, and the default off.
 Evidence: `make test` — `Executed 633 tests, with 22 tests skipped and 0 failures`; `make release` — `** BUILD SUCCEEDED **`.
 
+
+## 2026-12-15 — Claude (rules audit for a second collaborator)
+
+A collaborator joined, so every rule the repo follows was checked against what is actually
+there. The house rules now sit in one place, CONTRIBUTING.md, each pointing at its source
+(README, PLAN constraints, the self-merge decision, DECISIONS D1, Fixtures/secrets); the README's
+Git workflow links to it. The graphify hooks in `.claude/settings.json` named
+`/Users/vish/.local/bin/graphify`, which fails on any other Mac on every Read, Grep, Glob and
+Bash call; they now find graphify on the PATH or in `~/.local/bin` and do nothing without it.
+PLAN's test-suite line quoted the 177 tests of September; it now cites the last recorded run.
+`.gitignore` listed `graphify-out/` twice.
+
+Found and not changed here, because they are GitHub settings or need Vish:
+- `main` and `dev` share no history (`git merge-base` finds none). `dev` starts again at the
+  rename on 2026-10-23; `main` stops at the phase 0–3 promotion of 2026-09-08. "main receives
+  only dev" cannot be done by a normal pull request until that is resolved.
+- Neither `main` nor `dev` is protected, and the repository allows merge commits and squash
+  merges, though the rule is rebase merge only.
+- `project.yml` requires FluidAudio `from: "0.15.6"`, which accepts any 0.x release after it,
+  and `Package.resolved` lives in the git-ignored `.xcodeproj`, so a fresh clone can resolve a
+  newer FluidAudio than Vish builds with. PLAN's constraint calls it pinned.
+
+Evidence: every test class named in PLAN, TASKS and README has a class in VishPromptTests; every
+path they name exists; every `make` target they name exists except `eval` and `verify-egress`,
+both in round-1 proposals that round 2 deferred. No tracked file matches a key, token or private
+key pattern. The new hook command exits 0 with no graphify, and passes graphify's own exit code
+through when it is found on the PATH or in `~/.local/bin` (checked with a stand-in that exits 2).
+Not run: `make test` and `make release`, which need macOS and Xcode; this session ran on Linux.
+`graphify update .` was not run: graphify is not installed here and nothing under VishPrompt/
+changed.
