@@ -76,7 +76,7 @@ struct DestinationSettingsView: View {
                         get: { draft.defaultLevel ?? destination.defaultLevel },
                         set: { value in editor.update { $0.defaultLevel = value } }
                     )) {
-                        ForEach(EditLevel.allCases, id: \.self) { level in
+                        ForEach(EditLevel.cycle, id: \.self) { level in
                             Text(level.displayName).tag(level)
                         }
                     }

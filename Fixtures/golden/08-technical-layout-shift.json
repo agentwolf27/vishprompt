@@ -1,0 +1,9 @@
+{
+  "id": "technical-layout-shift",
+  "destination": "claude_code",
+  "level": "TECHNICAL",
+  "transcript": "so um the top bar thingy jumps around when the page is loading and shoves everything down, and also if you click save really fast it like saves three times, make both of those stop",
+  "expected": "Fix two bugs:\n- The header causes a layout shift during page load, pushing the content down.\n- Rapid clicks on save trigger duplicate saves. Debounce the save action so it runs once.",
+  "mustContain": ["layout shift", "Debounce"],
+  "notes": "Two everyday descriptions named by their terms; the requested outcome named by its standard technique. No file, component or library invented."
+}

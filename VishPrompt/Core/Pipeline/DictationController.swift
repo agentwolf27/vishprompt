@@ -609,7 +609,8 @@ final class DictationController {
             trace.mark(.compileDone)
             compiled.sentTo = Self.sentTo(attempted: attempted, transcript: transcript.text)
 
-            if Self.needsPreview(destinationRequires: destination.requiresPreview, startedByTap: startedByTapForThisRun) {
+            if Self.needsPreview(destinationRequires: destination.requiresPreview, startedByTap: startedByTapForThisRun,
+                                 technical: attempted == .technical) {
                 var levels = PreviewLevels()
                 levels.store(compiled, requested: attempted)
                 previewSignals = PreviewSignals(levelsTried: [attempted])
@@ -648,8 +649,10 @@ final class DictationController {
     /// a session a palm-rest tap started always gets it, because a tap can be a false one on a
     /// soft surface, and what the room said must never be typed into an app without a key press
     /// (Vish, 2026-10-26). The card copies the text and expires on its own; it never inserts.
-    nonisolated static func needsPreview(destinationRequires: Bool, startedByTap: Bool) -> Bool {
-        destinationRequires || startedByTap
+    /// A Technical rewrite always gets it too: it is the one level that replaces the speaker's
+    /// words with terms they did not say, so a wrong term is seen before it lands.
+    nonisolated static func needsPreview(destinationRequires: Bool, startedByTap: Bool, technical: Bool = false) -> Bool {
+        destinationRequires || startedByTap || technical
     }
 
     /// Transcribes a long recording the user cancelled, saves it as cancelled and copies it.
@@ -981,13 +984,16 @@ final class DictationController {
         transcript: String
     ) -> PreviewHUD {
         let source: String
+        var notes: [String] = []
         if attempted == .verbatim {
             source = HUDCopy.source(for: nil)
         } else {
             let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: transcript)
             source = HUDCopy.source(for: choice.provider, escalated: choice.escalated)
+            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider) {
+                notes.append(note)
+            }
         }
-        var notes: [String] = []
         if compiled.usedRawFallback {
             notes.append("The rewrite failed a check, so this is exactly what you said.")
         }

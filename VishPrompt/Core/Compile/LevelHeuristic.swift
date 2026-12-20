@@ -58,6 +58,9 @@ enum LevelHeuristic {
 
     /// Phrases that set the level explicitly, longest first so "prompt mode" wins over "prompt".
     private static let commands: [(phrase: String, level: EditLevel)] = [
+        ("translate to technical", .technical),
+        ("make it technical", .technical),
+        ("technical mode", .technical),
         ("prompt mode", .full),
         ("prompt engineer", .full),
         ("compile this", .full),

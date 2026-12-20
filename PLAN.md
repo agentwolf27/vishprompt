@@ -102,6 +102,7 @@ Tick one only when its VERIFY passes, not when someone says it is done.
 - [x] Unwanted sessions 2: a tap-started session always ends in the preview card; nothing it heard is typed into an app without Return — `make test-class C=TapSessionPreviewTests`
 - [x] Unwanted sessions 3: a tap-started session that hears nothing in its first 3 s cancels silently; in "When I tap again" it still ends after 60 s without new words; a tap start makes a sound — `make test-class C=TapSessionGuardTests`
 - [x] Unwanted sessions 4: the false double-tap rate is measured on long idle recordings on a bed and a lap, the detector passes only under 1 an hour over at least 2 hours of them, and until then the Palm rest card warns and the setting is off by default — `make test-class C=TapFalseTriggerTests`
+- [ ] Technical level: "technical mode …" names described things in technical terms, off the Tab cycle and every default, always previewed, invented identifiers still rejected — `make test-class C=TechnicalLevelTests`
 
 ## Later
 
@@ -506,3 +507,25 @@ preview.
 
 PLAN FROZEN: 2026-10-26 — unwanted sessions section. Signed Vish (chat, relayed by the leader session: "why app fires up automatically when im not even doing anything").
 
+### Technical level · 2026-12-20 · proposed, not frozen
+
+A collaborator's idea: a beginner's description in, the words an engineer would use out ("the top
+bar thingy jumps when it loads" → "layout shift in the header during page load"; "swarm, get it
+done, idc how" → "split the work across parallel subagents").
+
+- **A fifth level, `technical`,** above FULL: everything FULL does, plus naming. It is the one
+  level allowed past rule 4 ("never add what was not said"), and only to name what was described
+  or asked for. Never a cause, diagnosis, file, function, library, API, version or requirement;
+  never a code identifier; too vague to name keeps the speaker's words.
+- **Term only** (the collaborator's choice): the description is replaced, not kept in brackets.
+  That is why it always previews.
+- **Asked for by voice only:** "technical mode", "make it technical", "translate to technical",
+  at the start, like "prompt mode". Not on Tab, ⇧Tab or the number keys, never a destination's
+  default, never chosen by the heuristic.
+- **Routed like FULL:** the compile path, Sonnet. A guardrail rejection steps down to FULL. With
+  the compile path on this Mac the preview says it was only cleaned up.
+- **Nothing new leaves the Mac:** the same transcript, to the same provider, as FULL.
+- **Golden cases 08–11,** including one that must not translate.
+
+Open for Vish: whether "translate to technical" is a phrase people say as content, and whether
+the per-app writing rules should be able to make Technical an app's default.

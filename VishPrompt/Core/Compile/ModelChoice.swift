@@ -51,7 +51,7 @@ enum ModelChoice: String, Codable, Sendable, CaseIterable {
     static func forLevel(_ level: EditLevel) -> ModelChoice {
         switch level {
         case .verbatim, .light, .medium: .haiku
-        case .full: .sonnet
+        case .full, .technical: .sonnet
         }
     }
 }

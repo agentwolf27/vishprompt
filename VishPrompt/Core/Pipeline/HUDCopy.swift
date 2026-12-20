@@ -90,6 +90,14 @@ enum HUDCopy {
         return "Sent the \(what) text, with known secret shapes removed, and your instruction to \(provider.destinationPhrase)."
     }
 
+    /// Under a Technical preview whose rewrite ran on this Mac. The local cleanup fixes
+    /// fillers and punctuation but cannot name anything, so the preview says so rather than
+    /// labelling a cleanup "Technical" and letting the user think it worked.
+    static func technicalNote(attempted: EditLevel, provider: ProviderChoice) -> String? {
+        guard attempted == .technical, provider == .local else { return nil }
+        return "Technical terms need a model, and rewrites run on this Mac, so this is only cleaned up. Choose a model in Settings → Where the rewrite runs."
+    }
+
     /// An edit whose rewrite failed: nothing in the app was touched.
     static func editProviderFailed(_ provider: ProviderChoice, reason: String) -> String {
         let trimmed = reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
