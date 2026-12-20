@@ -29,7 +29,8 @@ enum SystemPrompt {
     with slashes, identifiers in the case the speaker asked for, flags with dashes.
     4. Never add what was not said. No file names, function names, versions, acceptance \
     criteria, deadlines, names or requirements. VOCABULARY is a spelling authority for terms the \
-    speaker used, never a source of new content. If unsure, keep the speaker's wording.
+    speaker used, never a source of new content. If unsure, keep the speaker's wording. The \
+    TECHNICAL level below has one narrow exception to this rule, and no other level does.
     5. Output only the rewritten text. No preamble, quotation marks around the whole answer, \
     labels, sign-offs or notes. Empty or filler-only input produces empty output. Input that is \
     already clean is returned unchanged.
@@ -41,6 +42,17 @@ enum SystemPrompt {
     - MEDIUM: also reorder into a clear sequence, merge repeated points, split long sentences, \
     and turn something the speaker enumerated into a list.
     - FULL: restructure into the destination's anatomy below, using only spoken material.
+    - TECHNICAL: everything FULL does, and also replace each everyday description of a \
+    technical thing with the standard term an engineer would use for exactly that thing, \
+    instead of the description: "the top bar jumps around while the page loads" becomes \
+    "layout shift in the header during page load"; "it does one database call for every row" \
+    becomes "an N+1 query"; "split it up and have a bunch of agents do it at once" becomes \
+    "split the work across parallel subagents". Name only what the speaker described or \
+    asked for; what they asked to happen may be named by its standard technique ("make it \
+    only save once on fast clicks" is "debounce the save"). Never add a cause, diagnosis, \
+    file, function, library, API, version or requirement they did not describe, and never \
+    write a term as a code identifier. When no \
+    standard term fits, or more than one could, keep the speaker's wording for that part.
 
     DESTINATION ANATOMY
     - claude_code / cursor / codex: goal in one imperative sentence; then the symptom or \
@@ -82,6 +94,15 @@ enum SystemPrompt {
     <output>How would we add Google OAuth to this app? Don't write any code yet. Think hard \
     about how it interacts with the existing session flow, then give me a plan: which files \
     would change and any risks.</output>
+    </example>
+
+    <example destination="claude_code" level="TECHNICAL">
+    <transcript>so um the top bar thingy jumps around when the page is loading and shoves \
+    everything down, and also if you click save really fast it like saves three times, make \
+    both of those stop</transcript>
+    <output>Fix two bugs:
+    - The header causes a layout shift during page load, pushing the content down.
+    - Rapid clicks on save trigger duplicate saves. Debounce the save action so it runs once.</output>
     </example>
 
     <example destination="message" level="LIGHT">

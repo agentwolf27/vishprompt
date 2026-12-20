@@ -20,6 +20,7 @@ struct GoldenCase: Codable, Equatable, Identifiable, Sendable {
         case light = "LIGHT"
         case medium = "MEDIUM"
         case full = "FULL"
+        case technical = "TECHNICAL"
     }
 
     var id: String

@@ -22,6 +22,7 @@ struct PreviewLevels: Equatable, Sendable {
         case .light: .verbatim
         case .medium: .light
         case .full: .medium
+        case .technical: .full
         }
     }
 

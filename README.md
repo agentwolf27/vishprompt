@@ -175,6 +175,14 @@ the grants to the exact binary and every rebuild loses them.
 Hold `shift` with the trigger for verbatim, `control` for a full compile. Say "verbatim:" or
 "prompt mode" to do the same with your voice.
 
+Start with **"technical mode"** (or "make it technical", "translate to technical") to have your
+everyday descriptions named in an engineer's terms: "the top bar jumps around while the page
+loads" becomes "layout shift in the header during page load", and "swarm, get it done, I don't
+care how" becomes "split the work across parallel subagents". It names what you described and
+never adds a cause, file, function or library you didn't mention; what is too vague to name keeps
+your words. It always shows the preview, so a wrong term is seen before Return. It needs a model:
+with rewrites on this Mac, the preview says it was only cleaned up.
+
 ## Smart Paste
 
 Copy something, then hold the trigger and press `V` within a second. Say how you want it

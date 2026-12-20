@@ -24,7 +24,7 @@ final class PreviewLevelCacheTests: XCTestCase {
         XCTAssertEqual(PreviewLevels.previous(before: .medium), .light)
         XCTAssertEqual(PreviewLevels.previous(before: .light), .verbatim)
         XCTAssertEqual(PreviewLevels.previous(before: .verbatim), .full)
-        for level in EditLevel.allCases {
+        for level in EditLevel.cycle {
             XCTAssertEqual(PreviewLevels.previous(before: level.cycled), level, "⇧Tab undoes Tab")
         }
     }

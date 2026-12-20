@@ -61,7 +61,7 @@ struct ProviderPolicy: Codable, Sendable, Equatable {
     func provider(for level: EditLevel) -> ProviderChoice {
         switch level {
         case .verbatim, .light: fastPath
-        case .medium, .full: compilePath
+        case .medium, .full, .technical: compilePath
         }
     }
 }

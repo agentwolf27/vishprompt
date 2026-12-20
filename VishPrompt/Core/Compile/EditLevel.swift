@@ -16,6 +16,12 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
     case medium
     /// Restructure into the destination's anatomy, using only spoken material.
     case full
+    /// FULL, and also name what the speaker described in the terms an engineer would use:
+    /// "the top bar jumps when the page loads" becomes "layout shift in the header on load".
+    /// Reached only by saying "technical mode" (or "make it technical", "translate to
+    /// technical") at the start: it is the one level allowed to replace the speaker's words,
+    /// so it is never chosen for them, never a destination's default and not on the Tab cycle.
+    case technical
 
     var displayName: String {
         switch self {
@@ -23,6 +29,7 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
         case .light: "Light"
         case .medium: "Organised"
         case .full: "Compiled"
+        case .technical: "Technical"
         }
     }
 
@@ -32,6 +39,7 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
         case .light: "Fillers and punctuation cleaned up"
         case .medium: "Reordered and organised"
         case .full: "Restructured as a prompt"
+        case .technical: "Restructured, in technical terms"
         }
     }
 
@@ -41,6 +49,7 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
         case .light: 1
         case .medium: 2
         case .full: 3
+        case .technical: 4
         }
     }
 
@@ -54,8 +63,13 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
         case .verbatim, .light: .verbatim
         case .medium: .light
         case .full: .medium
+        case .technical: .full
         }
     }
+
+    /// The levels Tab, ⇧Tab, the number keys and a destination's default choose between.
+    /// Technical is left out: it is asked for by voice, never picked for the speaker.
+    static let cycle: [EditLevel] = [.verbatim, .light, .medium, .full]
 
     /// Next level when the user presses Tab in the HUD, wrapping around.
     var cycled: EditLevel {
@@ -63,7 +77,7 @@ enum EditLevel: String, Codable, Sendable, CaseIterable, Comparable {
         case .verbatim: .light
         case .light: .medium
         case .medium: .full
-        case .full: .verbatim
+        case .full, .technical: .verbatim
         }
     }
 }

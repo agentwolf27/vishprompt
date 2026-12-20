@@ -1,0 +1,8 @@
+{
+  "id": "technical-too-vague",
+  "destination": "cursor",
+  "level": "TECHNICAL",
+  "transcript": "the thing on the settings page is kinda weird can you look at it",
+  "expected": "Something on the settings page is kind of weird. Can you look at it?",
+  "notes": "Too vague to name: no standard term fits, so the speaker's words stay. A guess such as a rendering bug would be invention."
+}

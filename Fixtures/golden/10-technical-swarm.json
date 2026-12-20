@@ -1,0 +1,9 @@
+{
+  "id": "technical-swarm",
+  "destination": "claude_code",
+  "level": "TECHNICAL",
+  "transcript": "swarm do whatever you wanna do get it done i don't care how",
+  "expected": "Split the work across parallel subagents and see it through to completion. Choose the approach yourself.",
+  "mustContain": ["parallel subagents"],
+  "notes": "Jargon from the speaker (swarm) made explicit for a coding agent. The task itself was not said, so none is invented."
+}

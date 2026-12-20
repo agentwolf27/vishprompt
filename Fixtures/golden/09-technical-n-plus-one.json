@@ -1,0 +1,9 @@
+{
+  "id": "technical-n-plus-one",
+  "destination": "chat",
+  "level": "TECHNICAL",
+  "transcript": "why is my page doing like a hundred database calls, one for every row in the list, instead of just one",
+  "expected": "Why does my list page have an N+1 query problem?",
+  "mustContain": ["N+1 query"],
+  "notes": "Term only: the description is replaced by the term, and the question stays a question. No ORM or fix is named."
+}

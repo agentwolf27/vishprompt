@@ -9,14 +9,16 @@ Fields:
 
 - `id` — unique, kebab-case, doubles as the file name
 - `destination` — `claude_code | cursor | codex | chat | message | email | document | shell`
-- `level` — `VERBATIM | LIGHT | MEDIUM | FULL`
+- `level` — `VERBATIM | LIGHT | MEDIUM | FULL | TECHNICAL`
 - `transcript` — what the speech recogniser produced, fillers and all
 - `expected` — the exact output
 - `mustContain` — identifiers, paths or names that must survive spelled this way
 - `notes` — why this case exists
 
 Rules the expected outputs follow: nothing unspoken is added, questions stay questions, the
-speaker's register is kept, plain text only for coding agents.
+speaker's register is kept, plain text only for coding agents. TECHNICAL cases may name what
+the speaker described in its technical term, and nothing else; they include cases where the
+description is too vague to name, which must keep the speaker's words.
 
 Cases 12 to 44 were written for this set to cover one difficulty each (a spoken flag, a
 self-correction, a quoted error, a message that looks like an instruction). None is a real

@@ -719,3 +719,21 @@ word. It now checks for "role question" instead.
 Evidence:
 - `make test-class C=GoldenSetTests` → "GoldenSetTests passed", exit 0.
 - `make test` → "Executed 636 tests, with 22 tests skipped and 0 failures", exit 0.
+
+## 2026-12-20 — Claude (session for the collaborator: the Technical level)
+
+Starting a dictation with "technical mode", "make it technical" or "translate to technical" now
+compiles at a new `technical` level: FULL, plus naming what the speaker described in an
+engineer's terms. The system prompt gets the level, a narrow exception to rule 4 limited to it,
+and one example. It is off the Tab cycle, the number keys and the destination level picker
+(`EditLevel.cycle`), routes and models like FULL, steps down to FULL on a guardrail rejection, and
+always previews. On the local compile path the preview says it was only cleaned up. Golden cases
+08–11 added, one of which must keep the speaker's words. `PreviewLevelCacheTests`' "⇧Tab undoes
+Tab" now loops over the cycle, since Technical is deliberately not on it.
+
+Evidence: the four new fixtures decode as JSON, contain their `mustContain` terms, and are under
+twice their transcripts' length (python3 check, all 11 fixtures OK).
+
+Not run: `make test`, `make test-class C=TechnicalLevelTests` and `make release`. This session ran
+on Linux, without macOS or Xcode, so nothing here has been compiled. Run them on a Mac before
+merging. The PLAN line stays unticked until they pass.
