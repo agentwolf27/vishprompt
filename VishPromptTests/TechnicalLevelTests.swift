@@ -257,10 +257,10 @@ final class TechnicalLevelTests: XCTestCase {
             destination: .claudeCode, level: .technical, vocabulary: [])
         XCTAssertNil(result.requestJSON)
         for without in [false, true] {
-            let fix = DictationController.FixPreview(result: result, showingWithout: without, heard: "technical mode, " + said,
-                                                     asked: said, attempted: .technical)
-            XCTAssertEqual(DictationController.fixChoice(fix, policy: ProviderPolicy())?.provider, .subscription)
-            let compiled = DictationController.compiledFix(fix, policy: ProviderPolicy())
+            let fix = DictationController.FixPreview(result: result, showingWithout: without, heard: "technical mode, " + said, attempted: .technical,
+                                                     choice: DictationController.fixChoice(asked: said, level: .technical, policy: ProviderPolicy()))
+            XCTAssertEqual(fix.choice?.provider, .subscription)
+            let compiled = DictationController.compiledFix(fix)
             XCTAssertEqual(compiled.sentTo, .subscription)
             XCTAssertTrue(compiled.usedRawFallback, "history calls it a raw fallback, not a plain insert")
         }
@@ -271,10 +271,21 @@ final class TechnicalLevelTests: XCTestCase {
         let result = ScreenshotPromptResult(text: "x", withoutScreenshot: "", level: .verbatim, lineCount: 2)
         for (heard, asked, level) in [("", "", EditLevel.full), ("technical mode", "", .technical), ("technical mode", " \n", .technical),
                                       ("fix this", "fix this", .verbatim)] {
-            let fix = DictationController.FixPreview(result: result, showingWithout: false, heard: heard, asked: asked, attempted: level)
-            XCTAssertNil(DictationController.fixChoice(fix, policy: ProviderPolicy()), "\(heard) at \(level)")
-            XCTAssertNil(DictationController.compiledFix(fix, policy: ProviderPolicy()).sentTo)
+            let choice = DictationController.fixChoice(asked: asked, level: level, policy: ProviderPolicy())
+            XCTAssertNil(choice, "\(heard) at \(level)")
+            let fix = DictationController.FixPreview(result: result, showingWithout: false, heard: heard, attempted: level, choice: choice)
+            XCTAssertNil(DictationController.compiledFix(fix).sentTo)
         }
+    }
+
+    /// Cancelling words that every rewrite was rejected for is still a cancel.
+    @MainActor
+    func testARawFallbackIsOnlyCalledInsertedWhenItWasInserted() {
+        XCTAssertEqual(DictationController.historyStatus(.inserted, usedRawFallback: true), .rawFallback)
+        for status in [DictationRecord.Status.cancelled, .failed] {
+            XCTAssertEqual(DictationController.historyStatus(status, usedRawFallback: true), status)
+        }
+        XCTAssertEqual(DictationController.historyStatus(.inserted, usedRawFallback: false), .inserted)
     }
 
     func testAShellPromptStillObeysTheSpokenPhraseButPreviews() {
