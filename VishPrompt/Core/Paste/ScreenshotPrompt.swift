@@ -9,6 +9,8 @@ struct ScreenshotPromptResult: Equatable, Sendable {
     /// What the rewrite model was sent, if anything. Never contains screenshot text.
     var requestJSON: String?
     var level: EditLevel
+    /// The rewrite failed its checks and the ask is the words as spoken.
+    var usedRawFallback = false
     var lineCount: Int
     /// "2 secrets removed before sending: …", when any were.
     var secretsNote: String?
@@ -42,6 +44,7 @@ struct ScreenshotPrompter: Sendable {
         var compiledAsk = ""
         var requestJSON: String?
         var appliedLevel = EditLevel.verbatim
+        var usedRawFallback = false
         if !spoken.isEmpty {
             if level == .verbatim {
                 compiledAsk = spoken
@@ -60,6 +63,7 @@ struct ScreenshotPrompter: Sendable {
                 compiledAsk = compiled.text
                 requestJSON = compiled.requestJSON
                 appliedLevel = compiled.level
+                usedRawFallback = compiled.usedRawFallback
             }
         }
 
@@ -69,6 +73,7 @@ struct ScreenshotPrompter: Sendable {
             withoutScreenshot: compiledAsk,
             requestJSON: requestJSON,
             level: appliedLevel,
+            usedRawFallback: usedRawFallback,
             lineCount: screenshot.lineCount,
             secretsNote: redaction.isEmpty ? nil : SmartPaster.secretsNote(redaction, toModel: true)
         )

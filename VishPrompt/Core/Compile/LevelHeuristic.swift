@@ -25,6 +25,11 @@ enum LevelHeuristic {
         let spoken = spokenCommand(in: transcript)
         let text = spoken?.remainder ?? transcript.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // Shift means these exact words, and it inserts without a preview in most apps, so
+        // nothing said may be dropped: "make it technical but friendly" keeps its opening.
+        if override == .verbatim {
+            return Decision(level: .verbatim, transcript: source(for: .verbatim, transcript: transcript), reason: "you asked for it")
+        }
         if let override {
             return Decision(level: override, transcript: text, reason: "you asked for it")
         }
@@ -60,7 +65,7 @@ enum LevelHeuristic {
     /// compile had them. Verbatim keeps every word, so a phrase that was really content can
     /// always be got back with one key.
     static func source(for level: EditLevel, transcript: String) -> String {
-        guard level != .verbatim else { return transcript }
+        guard level != .verbatim else { return transcript.trimmingCharacters(in: .whitespacesAndNewlines) }
         return spokenCommand(in: transcript)?.remainder ?? transcript
     }
 

@@ -94,15 +94,36 @@ enum HUDCopy {
     /// on this Mac, whose cleanup cannot name anything, or a model's rewrite failed a check and
     /// a lower level stands in. Says so rather than letting the user think it worked. A raw
     /// fallback has its own line.
-    static func technicalNote(attempted: EditLevel, provider: ProviderChoice, result: CompiledPrompt) -> String? {
+    static func technicalNote(attempted: EditLevel, provider: ProviderChoice, level: EditLevel, usedRawFallback: Bool) -> String? {
         guard attempted == .technical else { return nil }
         guard provider == .local else {
-            guard result.level != .technical, !result.usedRawFallback else { return nil }
-            let what = result.level == .light ? "only cleaned up" : "the \(result.level.displayName) version"
+            guard level != .technical, !usedRawFallback else { return nil }
+            let what = level == .light ? "only cleaned up" : "the \(level.displayName) version"
             return "The technical rewrite failed a check, so this is \(what). Esc, then say it again to retry."
         }
-        guard !result.usedRawFallback else { return nil }
+        guard !usedRawFallback else { return nil }
         return "Technical terms need a model, and rewrites run on this Mac, so this is only cleaned up. Choose a model in Settings → Where the rewrite runs."
+    }
+
+    static let rawFallback = "The rewrite failed a check, so this is exactly what you said."
+
+    /// The lines under a screenshot prompt: what was read, what became of the rewrite, and what
+    /// was removed. `provider` is nil when no words were sent to a rewrite.
+    static func fixNotes(_ result: ScreenshotPromptResult, showingWithout: Bool, attempted: EditLevel, provider: ProviderChoice?) -> [String] {
+        var notes: [String] = []
+        if result.lineCount == 0 {
+            notes.append(noTextUsedWords)
+        } else if showingWithout {
+            notes.append("Without the screenshot text. Tab puts it back.")
+        } else {
+            notes.append(readLines(result.lineCount))
+        }
+        if let provider, let note = technicalNote(attempted: attempted, provider: provider, level: result.level, usedRawFallback: result.usedRawFallback) {
+            notes.append(note)
+        }
+        if result.usedRawFallback { notes.append(rawFallback) }
+        if let secrets = result.secretsNote, !showingWithout { notes.append(secrets) }
+        return notes
     }
 
     /// An edit whose rewrite failed: nothing in the app was touched.
