@@ -56,6 +56,14 @@ enum LevelHeuristic {
         var remainder: String
     }
 
+    /// What a preview's level keys rewrite: the words without the spoken command, as the first
+    /// compile had them. Verbatim keeps every word, so a phrase that was really content can
+    /// always be got back with one key.
+    static func source(for level: EditLevel, transcript: String) -> String {
+        guard level != .verbatim else { return transcript }
+        return spokenCommand(in: transcript)?.remainder ?? transcript
+    }
+
     /// Phrases that set the level explicitly, longest first so "prompt mode" wins over "prompt".
     private static let commands: [(phrase: String, level: EditLevel)] = [
         ("translate to technical", .technical),

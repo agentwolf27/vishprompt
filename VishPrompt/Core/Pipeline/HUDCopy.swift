@@ -90,11 +90,18 @@ enum HUDCopy {
         return "Sent the \(what) text, with known secret shapes removed, and your instruction to \(provider.destinationPhrase)."
     }
 
-    /// Under a Technical preview whose rewrite ran on this Mac. The local cleanup fixes
-    /// fillers and punctuation but cannot name anything, so the preview says so rather than
-    /// labelling a cleanup "Technical" and letting the user think it worked.
-    static func technicalNote(attempted: EditLevel, provider: ProviderChoice) -> String? {
-        guard attempted == .technical, provider == .local else { return nil }
+    /// Under a preview that was asked for Technical and did not get it: either the rewrite ran
+    /// on this Mac, whose cleanup cannot name anything, or a model's rewrite failed a check and
+    /// a lower level stands in. Says so rather than letting the user think it worked. A raw
+    /// fallback has its own line.
+    static func technicalNote(attempted: EditLevel, provider: ProviderChoice, result: CompiledPrompt) -> String? {
+        guard attempted == .technical else { return nil }
+        guard provider == .local else {
+            guard result.level != .technical, !result.usedRawFallback else { return nil }
+            let what = result.level == .light ? "only cleaned up" : "the \(result.level.displayName) version"
+            return "The technical rewrite failed a check, so this is \(what). Esc, then say it again to retry."
+        }
+        guard !result.usedRawFallback else { return nil }
         return "Technical terms need a model, and rewrites run on this Mac, so this is only cleaned up. Choose a model in Settings → Where the rewrite runs."
     }
 

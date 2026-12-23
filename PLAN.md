@@ -522,8 +522,13 @@ done, idc how" → "split the work across parallel subagents").
 - **Asked for by voice only:** "technical mode", "make it technical", "translate to technical",
   at the start, like "prompt mode". Not on Tab, ⇧Tab or the number keys, never a destination's
   default, never chosen by the heuristic.
-- **Routed like FULL:** the compile path, Sonnet. A guardrail rejection steps down to FULL. With
-  the compile path on this Mac the preview says it was only cleaned up.
+- **Routed like FULL:** the compile path, Sonnet. A rejected rewrite is redone as a cleanup on
+  this Mac, or one level lower by the model when the speaker corrected themself; either way the
+  preview says the technical rewrite failed a check. With the compile path on this Mac the
+  preview says it was only cleaned up. *(Corrected 2026-12-23: this said "steps down to FULL",
+  which only the test initialiser of `Compiler` does for every request.)*
+- **Changing level in the preview** rewrites the words without the spoken phrase; Verbatim keeps
+  it. Tab does not come back to Technical: that takes saying it again.
 - **Nothing new leaves the Mac:** the same transcript, to the same provider, as FULL.
 - **Golden cases 08–11,** including one that must not translate.
 

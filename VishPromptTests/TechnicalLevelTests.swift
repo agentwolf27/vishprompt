@@ -120,10 +120,113 @@ final class TechnicalLevelTests: XCTestCase {
     }
 
     func testOnThisMacThePreviewSaysItIsOnlyACleanup() {
-        XCTAssertNotNil(HUDCopy.technicalNote(attempted: .technical, provider: .local))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .subscription))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .full, provider: .local))
+        let done = CompiledPrompt(text: "x", level: .technical)
+        XCTAssertNotNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, result: done))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, result: done))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: done))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .full, provider: .local, result: CompiledPrompt(text: "x", level: .full)))
+    }
+
+    /// What the app does, as opposed to the one-generator compiler above: the rejected rewrite
+    /// is redone as a cleanup on this Mac, with no second model call, and the preview says so.
+    func testInTheAppARejectedRewriteBecomesALocalCleanupAndThePreviewSaysSo() async throws {
+        let model = RecordingGenerator { _ in "Fix the layout shift caused by the useEffect in src/Header.tsx." }
+        var compiler = Compiler(generator: model)
+        compiler.localRetry = LocalGenerator()
+        let result = try await compiler.compile(CompileRequest(
+            transcript: "um the top bar jumps around while the page loads make it stop",
+            level: .technical,
+            destination: "claude_code"
+        ))
+        XCTAssertEqual(model.requests.count, 1, "no second model call")
+        XCTAssertEqual(result.level, .light)
+        XCTAssertFalse(result.usedRawFallback)
+        XCTAssertFalse(result.text.contains("useEffect"))
+        XCTAssertTrue(result.text.lowercased().contains("the top bar jumps around"))
+
+        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, result: result))
+        XCTAssertTrue(note.contains("failed a check"))
+        XCTAssertTrue(note.contains("only cleaned up"))
+    }
+
+    func testARejectedRewriteWithASelfCorrectionNamesTheLevelThatStoodIn() throws {
+        // `LocalCleanup.needsModel` sends these to a second model call at FULL.
+        let full = CompiledPrompt(text: "x", level: .full, guardrailReason: "rejected")
+        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: full))
+        XCTAssertTrue(note.contains(EditLevel.full.displayName))
+        // The raw fallback has its own line, "this is exactly what you said": never both.
+        let raw = CompiledPrompt(text: "x", level: .verbatim, usedRawFallback: true)
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: raw))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, result: raw))
+    }
+
+    // MARK: Tab after a spoken command
+
+    func testTheLevelKeysRewriteWithoutTheSpokenPhrase() {
+        for phrase in ["technical mode", "prompt mode"] {
+            let said = "\(phrase), the top bar jumps around"
+            for level in [EditLevel.light, .medium, .full] {
+                XCTAssertEqual(LevelHeuristic.source(for: level, transcript: said), "the top bar jumps around",
+                               "\(phrase) must not reach the model as content")
+            }
+            XCTAssertEqual(LevelHeuristic.source(for: .verbatim, transcript: said), said, "key 1 gives back every word")
+        }
+        let plain = "can we switch the docs to technical mode later"
+        XCTAssertEqual(LevelHeuristic.source(for: .full, transcript: plain), plain)
+        XCTAssertEqual(LevelHeuristic.source(for: .full, transcript: "technical mode"), "technical mode", "a bare phrase is content")
+        XCTAssertEqual(LevelHeuristic.source(for: .full, transcript: ""), "")
+    }
+
+    /// Speech recognition capitalises and punctuates, so the phrase rarely arrives in lower case.
+    func testThePhraseIsHeardTheWayTheRecogniserWritesIt() {
+        for said in ["Technical mode. Fix the header.", "TECHNICAL MODE: Fix the header.", "  Technical mode, Fix the header."] {
+            let decision = LevelHeuristic.decide(transcript: said, destination: .chat)
+            XCTAssertEqual(decision.level, .technical, said)
+            XCTAssertEqual(decision.transcript, "Fix the header.", said)
+        }
+        XCTAssertNil(LevelHeuristic.spokenCommand(in: "Technical mode..."), "nothing after it to rewrite")
+    }
+
+    func testHoldingShiftOrControlBeatsTheSpokenPhrase() {
+        for level in [EditLevel.verbatim, .full] {
+            let decision = LevelHeuristic.decide(transcript: "technical mode, fix it", destination: .claudeCode, override: level)
+            XCTAssertEqual(decision.level, level)
+            XCTAssertEqual(decision.transcript, "fix it")
+        }
+    }
+
+    func testAShellPromptStillObeysTheSpokenPhraseButPreviews() {
+        let decision = LevelHeuristic.decide(transcript: "technical mode, list the files", destination: .shell)
+        XCTAssertEqual(decision.level, .technical)
+        XCTAssertTrue(DictationController.needsPreview(destinationRequires: Destination.shell.requiresPreview,
+                                                       startedByTap: false, technical: true))
+    }
+
+    func testAVeryLongTechnicalRequestIsStillCheckedForLengthAndInvention() async throws {
+        let said = Array(repeating: "the list jumps when a row loads", count: 400).joined(separator: " ")
+        let model = RecordingGenerator { _ in Array(repeating: "layout shift", count: 4000).joined(separator: " ") }
+        var compiler = Compiler(generator: model)
+        compiler.localRetry = LocalGenerator()
+        let result = try await compiler.compile(CompileRequest(transcript: said, level: .technical, destination: "claude_code"))
+        XCTAssertNotEqual(result.level, .technical)
+        XCTAssertNotNil(result.guardrailReason)
+    }
+
+    @MainActor
+    func testCancellingATechnicalRewriteIsACancellationNotAFailure() async {
+        struct Cancelled: TextGenerating {
+            func generate(_ request: GenerationRequest, onDelta: @escaping @Sendable (String) -> Void) async throws -> String {
+                onDelta("Fix the lay")
+                throw CancellationError()
+            }
+        }
+        do {
+            _ = try await Compiler(generator: Cancelled()).compile(CompileRequest(
+                transcript: "the top bar jumps around", level: .technical, destination: "claude_code"))
+            XCTFail("a cancelled rewrite must not return text")
+        } catch {
+            XCTAssertTrue(DictationController.isCancellation(error))
+        }
     }
 
     // MARK: Golden cases
