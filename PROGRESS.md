@@ -737,3 +737,32 @@ twice their transcripts' length (python3 check, all 11 fixtures OK).
 Not run: `make test`, `make test-class C=TechnicalLevelTests` and `make release`. This session ran
 on Linux, without macOS or Xcode, so nothing here has been compiled. Run them on a Mac before
 merging. The PLAN line stays unticked until they pass.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6; review by a separate Opus agent)
+
+First build of the Technical level on a Mac, a read-only review by an agent that did not write
+it, and fixes for what came up. **Corrects** the 2026-12-20 entry: it is compiled now, and a
+rejected rewrite "steps down to FULL" only with no local cleanup to fall back on. In the app a
+rejection goes to the light cleanup on this Mac first, and steps down one level only when that
+cleanup cannot do the job.
+
+Fixed: a level key held with "technical mode" no longer sends the phrase to the model; Shift keeps
+every word, the phrase included ("prompt mode" too); the card says so when a technical rewrite was
+rejected, for screenshot prompts as well; a screenshot prompt that fell back to the spoken words
+says that. The README now says what the check cannot catch.
+
+Evidence:
+- `make test-class C=TechnicalLevelTests` → "Executed 26 tests, with 0 failures", exit 0.
+- `make test` → "Executed 659 tests, with 22 tests skipped and 1 failure", exit 2. The one failure
+  is `ClaudeCLIGeneratorTests.testFindsTheInstalledCommandOnThisMachine`. It is not from this
+  branch: `claude` is in `~/.local/bin` on this Mac, which `dev` does not search either. The fix is
+  on `fix/claude-native-install`.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+- Broken on purpose, eleven ways; each new test went red for its own break, then the code was put
+  back. For the last four: "shift strips phrase", "no technical note on screenshot", "no raw line
+  on screenshot" and "raw flag not carried", each exit 2.
+
+Not checked: no live model has rewritten a technical-mode dictation, and nobody has spoken one
+into a microphone. Known limits, left as they are: only code-shaped invented words are rejected,
+so "caused by a missing Redis cache" would pass and has to be caught on the card; "make it
+technical and add a diagram" drops "make it technical" (Shift keeps it).

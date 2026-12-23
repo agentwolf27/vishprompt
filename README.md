@@ -173,15 +173,17 @@ the grants to the exact binary and every rebuild loses them.
 | A password field, or Terminal with Secure Keyboard Entry | Nothing is inserted. The overlay says so and the transcript goes to your clipboard. |
 
 Hold `shift` with the trigger for verbatim, `control` for a full compile. Say "verbatim:" or
-"prompt mode" to do the same with your voice.
+"prompt mode" to do the same with your voice. Shift keeps every word, a phrase like "prompt mode"
+included.
 
 Start with **"technical mode"** (or "make it technical", "translate to technical") to have your
 everyday descriptions named in an engineer's terms: "the top bar jumps around while the page
 loads" becomes "layout shift in the header during page load", and "swarm, get it done, I don't
-care how" becomes "split the work across parallel subagents". It names what you described and
-never adds a cause, file, function or library you didn't mention; what is too vague to name keeps
-your words. It always shows the preview, so a wrong term is seen before Return. It needs a model:
-with rewrites on this Mac, the preview says it was only cleaned up.
+care how" becomes "split the work across parallel subagents". The model is told to name only what
+you described, never to add a cause, file, function or library you didn't mention, and to keep your
+words when they are too vague to name. A check rejects file and code names you didn't say; it can't
+catch every wrong term, so this always shows the preview before anything is inserted. It needs a
+model: with rewrites on this Mac, the preview says it was only cleaned up.
 
 ## Smart Paste
 

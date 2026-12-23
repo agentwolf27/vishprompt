@@ -115,16 +115,16 @@ final class TechnicalLevelTests: XCTestCase {
     func testATechnicalRewriteAlwaysPreviews() {
         XCTAssertTrue(DictationController.needsPreview(destinationRequires: false, startedByTap: false, technical: true),
                       "Slack or a browser, which insert straight away otherwise")
-        XCTAssertFalse(DictationController.needsPreview(destinationRequires: false, startedByTap: false),
+        XCTAssertFalse(DictationController.needsPreview(destinationRequires: false, startedByTap: false, technical: false),
                        "every other level behaves as before")
     }
 
     func testOnThisMacThePreviewSaysItIsOnlyACleanup() {
         let done = CompiledPrompt(text: "x", level: .technical)
-        XCTAssertNotNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, result: done))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, result: done))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: done))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .full, provider: .local, result: CompiledPrompt(text: "x", level: .full)))
+        XCTAssertNotNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, level: done.level, usedRawFallback: done.usedRawFallback))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, level: done.level, usedRawFallback: done.usedRawFallback))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, level: done.level, usedRawFallback: done.usedRawFallback))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .full, provider: .local, level: .full, usedRawFallback: false))
     }
 
     /// What the app does, as opposed to the one-generator compiler above: the rejected rewrite
@@ -144,7 +144,7 @@ final class TechnicalLevelTests: XCTestCase {
         XCTAssertFalse(result.text.contains("useEffect"))
         XCTAssertTrue(result.text.lowercased().contains("the top bar jumps around"))
 
-        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, result: result))
+        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .subscription, level: result.level, usedRawFallback: result.usedRawFallback))
         XCTAssertTrue(note.contains("failed a check"))
         XCTAssertTrue(note.contains("only cleaned up"))
     }
@@ -152,12 +152,12 @@ final class TechnicalLevelTests: XCTestCase {
     func testARejectedRewriteWithASelfCorrectionNamesTheLevelThatStoodIn() throws {
         // `LocalCleanup.needsModel` sends these to a second model call at FULL.
         let full = CompiledPrompt(text: "x", level: .full, guardrailReason: "rejected")
-        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: full))
+        let note = try XCTUnwrap(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, level: full.level, usedRawFallback: full.usedRawFallback))
         XCTAssertTrue(note.contains(EditLevel.full.displayName))
         // The raw fallback has its own line, "this is exactly what you said": never both.
         let raw = CompiledPrompt(text: "x", level: .verbatim, usedRawFallback: true)
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, result: raw))
-        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, result: raw))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .apiKey, level: raw.level, usedRawFallback: raw.usedRawFallback))
+        XCTAssertNil(HUDCopy.technicalNote(attempted: .technical, provider: .local, level: raw.level, usedRawFallback: raw.usedRawFallback))
     }
 
     // MARK: Tab after a spoken command
@@ -187,12 +187,63 @@ final class TechnicalLevelTests: XCTestCase {
         XCTAssertNil(LevelHeuristic.spokenCommand(in: "Technical mode..."), "nothing after it to rewrite")
     }
 
-    func testHoldingShiftOrControlBeatsTheSpokenPhrase() {
-        for level in [EditLevel.verbatim, .full] {
-            let decision = LevelHeuristic.decide(transcript: "technical mode, fix it", destination: .claudeCode, override: level)
-            XCTAssertEqual(decision.level, level)
-            XCTAssertEqual(decision.transcript, "fix it")
+    func testHoldingControlBeatsTheSpokenPhrase() {
+        let decision = LevelHeuristic.decide(transcript: "technical mode, fix it", destination: .claudeCode, override: .full)
+        XCTAssertEqual(decision.level, .full)
+        XCTAssertEqual(decision.transcript, "fix it")
+    }
+
+    /// Shift inserts straight into most apps, so a dropped word would never be seen.
+    func testHoldingShiftKeepsEveryWordIncludingThePhrase() {
+        for said in ["Make it technical but friendly", "technical mode, fix it", "prompt mode is the name of the setting"] {
+            let decision = LevelHeuristic.decide(transcript: " \(said) ", destination: .message, override: .verbatim)
+            XCTAssertEqual(decision.level, .verbatim)
+            XCTAssertEqual(decision.transcript, said)
         }
+    }
+
+    // MARK: With a screenshot
+
+    private func fix(_ reply: String, said: String = "the top bar jumps around while the page loads") async throws -> ScreenshotPromptResult {
+        var compiler = Compiler(generator: RecordingGenerator { _ in reply })
+        compiler.localRetry = LocalGenerator()
+        return try await ScreenshotPrompter(compiler: compiler).build(
+            ask: said, screenshot: ScreenshotText(text: "Error: boom", lineCount: 1),
+            destination: .claudeCode, level: .technical, vocabulary: [])
+    }
+
+    func testAScreenshotPromptSaysWhenTheTechnicalRewriteWasRejected() async throws {
+        let rejected = try await fix("Fix the layout shift caused by the useEffect in src/Header.tsx.")
+        XCTAssertEqual(rejected.level, .light)
+        for without in [false, true] {
+            let notes = HUDCopy.fixNotes(rejected, showingWithout: without, attempted: .technical, provider: .subscription)
+            XCTAssertTrue(notes.contains { $0.contains("failed a check") }, "after Tab too: \(notes)")
+        }
+        let good = try await fix("Stop the layout shift in the header during page load.")
+        XCTAssertEqual(good.level, .technical)
+        XCTAssertEqual(HUDCopy.fixNotes(good, showingWithout: false, attempted: .technical, provider: .subscription), [HUDCopy.readLines(good.lineCount)])
+        XCTAssertTrue(HUDCopy.fixNotes(good, showingWithout: false, attempted: .technical, provider: .local).contains { $0.contains("only cleaned up") })
+    }
+
+    /// Every rewrite is rejected and nothing cleans up on this Mac: the ask is the words as spoken.
+    func testAScreenshotPromptCarriesTheRawFallback() async throws {
+        let said = "the top bar jumps around while the page loads"
+        let compiler = Compiler(generator: RecordingGenerator { _ in "Fix the useEffect in src/Header.tsx." })
+        let result = try await ScreenshotPrompter(compiler: compiler).build(
+            ask: said, screenshot: ScreenshotText(text: "Error: boom", lineCount: 1),
+            destination: .claudeCode, level: .technical, vocabulary: [])
+        XCTAssertTrue(result.usedRawFallback)
+        XCTAssertEqual(result.withoutScreenshot, said)
+        XCTAssertEqual(HUDCopy.fixNotes(result, showingWithout: false, attempted: .technical, provider: .apiKey),
+                       [HUDCopy.readLines(result.lineCount), HUDCopy.rawFallback])
+    }
+
+    func testAScreenshotPromptWithNothingSaidOrARawFallbackDoesNotClaimATechnicalRewrite() {
+        var result = ScreenshotPromptResult(text: "x", withoutScreenshot: "", level: .verbatim, lineCount: 2)
+        XCTAssertEqual(HUDCopy.fixNotes(result, showingWithout: false, attempted: .technical, provider: nil), [HUDCopy.readLines(2)])
+        result.usedRawFallback = true
+        XCTAssertEqual(HUDCopy.fixNotes(result, showingWithout: false, attempted: .technical, provider: .apiKey),
+                       [HUDCopy.readLines(2), HUDCopy.rawFallback])
     }
 
     func testAShellPromptStillObeysTheSpokenPhraseButPreviews() {

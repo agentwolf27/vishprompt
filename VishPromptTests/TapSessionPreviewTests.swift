@@ -5,15 +5,15 @@ import XCTest
 /// is typed into an app without Return.
 final class TapSessionPreviewTests: XCTestCase {
     func testATapStartedSessionAlwaysPreviewsAndAKeyStartedOneFollowsTheDestination() {
-        XCTAssertTrue(DictationController.needsPreview(destinationRequires: false, startedByTap: true), "Safari, from a tap: the card")
-        XCTAssertTrue(DictationController.needsPreview(destinationRequires: true, startedByTap: true))
-        XCTAssertTrue(DictationController.needsPreview(destinationRequires: true, startedByTap: false), "Claude Code, from fn: the card, as before")
-        XCTAssertFalse(DictationController.needsPreview(destinationRequires: false, startedByTap: false), "Safari, from fn: inserted straight away, as before")
+        XCTAssertTrue(DictationController.needsPreview(destinationRequires: false, startedByTap: true, technical: false), "Safari, from a tap: the card")
+        XCTAssertTrue(DictationController.needsPreview(destinationRequires: true, startedByTap: true, technical: false))
+        XCTAssertTrue(DictationController.needsPreview(destinationRequires: true, startedByTap: false, technical: false), "Claude Code, from fn: the card, as before")
+        XCTAssertFalse(DictationController.needsPreview(destinationRequires: false, startedByTap: false, technical: false), "Safari, from fn: inserted straight away, as before")
     }
 
     func testEveryPalmStartCountsAsATapStartAndNoKeyStartDoes() {
         for source in StartSource.allCases {
-            XCTAssertEqual(DictationController.needsPreview(destinationRequires: false, startedByTap: source.isPalm), source.isPalm, source.rawValue)
+            XCTAssertEqual(DictationController.needsPreview(destinationRequires: false, startedByTap: source.isPalm, technical: false), source.isPalm, source.rawValue)
         }
     }
 

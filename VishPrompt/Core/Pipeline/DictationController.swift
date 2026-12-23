@@ -109,6 +109,8 @@ final class DictationController {
         var result: ScreenshotPromptResult
         var showingWithout: Bool
         var heard: String
+        /// The level the words were sent at, which a rejected rewrite does not end up with.
+        var attempted: EditLevel
 
         var text: String { showingWithout ? result.withoutScreenshot : result.text }
     }
@@ -651,7 +653,7 @@ final class DictationController {
     /// (Vish, 2026-10-26). The card copies the text and expires on its own; it never inserts.
     /// A Technical rewrite always gets it too: it is the one level that replaces the speaker's
     /// words with terms they did not say, so a wrong term is seen before it lands.
-    nonisolated static func needsPreview(destinationRequires: Bool, startedByTap: Bool, technical: Bool = false) -> Bool {
+    nonisolated static func needsPreview(destinationRequires: Bool, startedByTap: Bool, technical: Bool) -> Bool {
         destinationRequires || startedByTap || technical
     }
 
@@ -749,7 +751,7 @@ final class DictationController {
         }
         trace.mark(.compileDone)
 
-        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text)
+        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level)
         previewSignals = PreviewSignals()
         pending = Pending(
             transcript: transcript,
@@ -766,23 +768,16 @@ final class DictationController {
         monitor.setPreviewMode(true)
         startPreviewTimeout()
         trace.mark(.previewShown)
-        showFix(fix, destination: destination, attempted: decision.level)
+        showFix(fix, destination: destination)
     }
 
-    private func showFix(_ fix: FixPreview, destination: Destination, attempted: EditLevel) {
-        var notes: [String] = []
-        if fix.result.lineCount == 0 {
-            notes.append(HUDCopy.noTextUsedWords)
-        } else if fix.showingWithout {
-            notes.append("Without the screenshot text. Tab puts it back.")
-        } else {
-            notes.append(HUDCopy.readLines(fix.result.lineCount))
-        }
-        if let secrets = fix.result.secretsNote, !fix.showingWithout { notes.append(secrets) }
-
+    private func showFix(_ fix: FixPreview, destination: Destination) {
+        let choice = fix.result.requestJSON == nil
+            ? nil
+            : RoutingGenerator.choice(policy: ProviderSettings.live(), level: fix.attempted, transcript: fix.heard)
+        let notes = HUDCopy.fixNotes(fix.result, showingWithout: fix.showingWithout, attempted: fix.attempted, provider: choice?.provider)
         var source = HUDCopy.source(for: nil)
-        if fix.result.requestJSON != nil {
-            let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: fix.heard)
+        if let choice {
             source = HUDCopy.source(for: choice.provider, escalated: choice.escalated) + " The screenshot text was not sent."
         }
         showPreview(PreviewHUD(
@@ -808,7 +803,7 @@ final class DictationController {
         updated.compiled.text = fix.text
         self.pending = updated
         startPreviewTimeout()
-        showFix(fix, destination: pending.destination, attempted: fix.result.level)
+        showFix(fix, destination: pending.destination)
     }
 
     // MARK: Smart Paste
@@ -990,12 +985,12 @@ final class DictationController {
         } else {
             let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: transcript)
             source = HUDCopy.source(for: choice.provider, escalated: choice.escalated)
-            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider, result: compiled) {
+            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider, level: compiled.level, usedRawFallback: compiled.usedRawFallback) {
                 notes.append(note)
             }
         }
         if compiled.usedRawFallback {
-            notes.append("The rewrite failed a check, so this is exactly what you said.")
+            notes.append(HUDCopy.rawFallback)
         }
         return PreviewHUD(
             text: compiled.text,
