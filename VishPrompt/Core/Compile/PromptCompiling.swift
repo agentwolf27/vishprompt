@@ -47,8 +47,9 @@ struct CompiledPrompt: Sendable, Equatable {
     /// True when a self-correction sent it to a model that quick cleanup would not have used.
     var escalated: Bool = false
 
-    /// Notes where the words were sent. `choice` is the one made before sending, so changing
-    /// Settings during or after a rewrite cannot change the answer. Nil means nothing was sent.
+    /// Notes where the words were sent. `choice` is the one `SendLog` kept as they left, so
+    /// changing Settings cannot change the answer. Nil means nothing was sent. This is about this
+    /// version only; what the whole dictation sent is in its `SendLog`.
     func routed(by choice: RoutingGenerator.Choice?) -> CompiledPrompt {
         var routed = self
         routed.sentTo = choice?.provider == .local ? nil : choice?.provider
@@ -58,6 +59,9 @@ struct CompiledPrompt: Sendable, Equatable {
 }
 
 /// Turns a transcript into the text that will be inserted.
+///
+/// One that sends words anywhere must note it in `SendLog.current` first, as `RoutingGenerator`
+/// does: the card and the history say "Stayed on this Mac" when nothing is noted.
 protocol PromptCompiling: Sendable {
     /// - Parameter onPartial: the text produced *so far by the current attempt*, cumulative.
     ///   When a guardrail rejects an attempt and the compiler retries, this restarts from the

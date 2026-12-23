@@ -79,7 +79,14 @@ final class DictationController {
         var requestedLevel: EditLevel = .verbatim
         /// Every level compiled so far, so moving back is instant.
         var levels = PreviewLevels()
+        /// What any version of this dictation has sent. Shared by every copy of this value, so a
+        /// rewrite that never finishes still counts.
+        var sends: SendLog
     }
+
+    /// What the dictation being rewritten has sent, and what its latest rewrite has.
+    @ObservationIgnored private var currentSends: SendLog?
+    @ObservationIgnored private var rewriteSends: SendLog?
 
     /// The preview on screen, so ↑ and ↓ can redraw it scrolled.
     @ObservationIgnored private var lastPreview: PreviewHUD?
@@ -604,11 +611,13 @@ final class DictationController {
                 return
             }
 
+            let sends = SendLog()
             let (compiled, attempted) = try await compile(
                 transcript: transcript.text,
                 destination: destination,
                 context: context,
-                modifiers: modifiers
+                modifiers: modifiers,
+                sends: sends
             )
             trace.mark(.compileDone)
 
@@ -623,18 +632,20 @@ final class DictationController {
                     destination: destination,
                     bundleIdentifier: context.bundleIdentifier,
                     requestedLevel: attempted,
-                    levels: levels
+                    levels: levels,
+                    sends: sends
                 )
                 monitor.setPreviewMode(true)
                 startPreviewTimeout()
                 trace.mark(.previewShown)
-                showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted))
+                showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted, sent: sends.last))
                 Log.timing.info("Preview ready: \(self.trace.summary(), privacy: .public)")
             } else {
                 try await insert(
                     compiled,
                     transcript: transcript,
                     destination: destination,
+                    sends: sends,
                     intendedFor: context.bundleIdentifier
                 )
             }
@@ -676,7 +687,8 @@ final class DictationController {
                     transcript: transcript,
                     compiled: CompiledPrompt(text: transcript.text, level: .verbatim),
                     destination: .document,
-                    status: .cancelled
+                    status: .cancelled,
+                    sends: SendLog()
                 )
                 self.show(.failed(message: HUDCopy.cancelledKept))
                 self.hide(after: HUDCopy.rescueDuration)
@@ -728,28 +740,34 @@ final class DictationController {
         let choice = Self.fixChoice(asked: decision.transcript, level: decision.level, policy: ProviderSettings.live())
         show(.compiling(partial: transcript.isEmpty ? "" : "Writing the prompt…", provider: choice.map { HUDCopy.providerLabel($0) }))
         let prompter = ScreenshotPrompter(compiler: compiler)
-        let result = try await prompter.build(
-            ask: decision.transcript,
-            screenshot: read,
-            destination: destination,
-            level: decision.level,
-            vocabulary: vocabulary.terms(for: context.workspace)
-        ) { [weak self] partial in
-            Task { @MainActor in
-                guard let self, case let .compiling(_, provider) = self.hud else { return }
-                self.hud = .compiling(partial: partial, provider: provider)
+        let sends = SendLog()
+        var result = try await SendLog.$current.withValue(rewriteLog(in: sends)) {
+            try await prompter.build(
+                ask: decision.transcript,
+                screenshot: read,
+                destination: destination,
+                level: decision.level,
+                vocabulary: vocabulary.terms(for: context.workspace)
+            ) { [weak self] partial in
+                Task { @MainActor in
+                    guard let self, case let .compiling(_, provider) = self.hud else { return }
+                    self.hud = .compiling(partial: partial, provider: provider)
+                }
             }
         }
         trace.mark(.compileDone)
+        result.requestJSON = sends.last?.requestJSON ?? result.requestJSON
 
-        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level, choice: choice)
+        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level,
+                             choice: Self.fixWentTo(sends.last, planned: choice))
         previewSignals = PreviewSignals()
         pending = Pending(
             transcript: transcript,
             compiled: Self.compiledFix(fix),
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
-            fix: fix
+            fix: fix,
+            sends: sends
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
@@ -763,6 +781,12 @@ final class DictationController {
     static func fixChoice(asked: String, level: EditLevel, policy: ProviderPolicy) -> RoutingGenerator.Choice? {
         guard level != .verbatim, !asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return RoutingGenerator.choice(policy: policy, level: level, transcript: asked)
+    }
+
+    /// Where a screenshot prompt's words went, now that the rewrite is over: where they were sent,
+    /// or this Mac. Nil stays nil: there was nothing to rewrite.
+    static func fixWentTo(_ sent: SendLog.Sent?, planned: RoutingGenerator.Choice?) -> RoutingGenerator.Choice? {
+        sent?.choice ?? planned.map { _ in .init(provider: .local, escalated: false) }
     }
 
     /// What a screenshot prompt inserts and records in history.
@@ -848,7 +872,9 @@ final class DictationController {
             return
         }
 
-        let pasteProvider = transcript.isEmpty ? nil : HUDCopy.providerLabel(.init(provider: makePaster().provider, escalated: false))
+        // One paster for the whole request, so a failure names the provider it was sent to.
+        let paster = makePaster()
+        let pasteProvider = transcript.isEmpty ? nil : HUDCopy.providerLabel(.init(provider: paster.provider, escalated: false))
         show(.compiling(partial: "", provider: pasteProvider))
         let request = SmartPasteRequest(
             clip: text,
@@ -859,7 +885,7 @@ final class DictationController {
         )
         let result: SmartPasteResult
         do {
-            result = try await makePaster().paste(request) { [weak self] partial in
+            result = try await paster.paste(request) { [weak self] partial in
                 Task { @MainActor in
                     guard let self, case let .compiling(_, provider) = self.hud else { return }
                     self.hud = .compiling(partial: partial, provider: provider)
@@ -872,7 +898,6 @@ final class DictationController {
         } catch where Self.isCancellation(error) {
             throw error
         } catch {
-            let paster = makePaster()
             let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             // An edit that cannot be rewritten leaves the selection exactly as it was.
             if purpose == .edit {
@@ -882,7 +907,7 @@ final class DictationController {
             }
             // The provider failed or could not be reached. Offer the clip unchanged rather
             // than a blank or a vanished overlay.
-            result = paster.unchanged(request, note: HUDCopy.providerFailed(paster.provider, reason: reason))
+            result = paster.unchanged(request, note: HUDCopy.providerFailed(paster.provider, reason: reason), afterFailing: error)
         }
         trace.mark(.compileDone)
 
@@ -893,7 +918,8 @@ final class DictationController {
             compiled: CompiledPrompt(text: result.insertText, level: .medium, requestJSON: result.requestJSON),
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
-            paste: paste
+            paste: paste,
+            sends: SendLog()
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
@@ -918,11 +944,16 @@ final class DictationController {
             heard: heard,
             notes: notes,
             // Honest about the request even when the original is on screen: the clip was sent.
-            source: HUDCopy.pasteSource(for: result.sentTo, rewritten: result.sentTo != nil, isEdit: edit),
+            source: Self.pasteSource(result, isEdit: edit),
             hints: flippable
                 ? (paste.showingAsCopied ? "⏎ \(verb) · ⇥ rewritten · esc" : (edit ? "⏎ replace · ⇥ original · esc" : "⏎ paste · ⇥ paste original · esc"))
                 : "⏎ \(verb) · esc"
         ))
+    }
+
+    /// Where the clip went. A rejected rewrite was still sent; a failed request may have been.
+    static func pasteSource(_ result: SmartPasteResult, isEdit: Bool) -> String {
+        HUDCopy.pasteSource(for: result.sentTo, rewritten: result.sentTo != nil, isEdit: isEdit, failed: result.outcome == .asCopied)
     }
 
     /// Tab in a Smart Paste preview: as copied ⇄ rewritten. Nothing is sent again.
@@ -942,7 +973,8 @@ final class DictationController {
         transcript: String,
         destination: Destination,
         context: FocusContext,
-        modifiers: GestureModifiers
+        modifiers: GestureModifiers,
+        sends: SendLog
     ) async throws -> (CompiledPrompt, attempted: EditLevel) {
         // Shift with the trigger means "insert exactly what I said"; Control forces a full
         // compile even for a short utterance.
@@ -966,20 +998,24 @@ final class DictationController {
             transcript: decision.transcript,
             level: decision.level,
             destination: destination,
-            workspace: context.workspace
+            workspace: context.workspace,
+            sends: sends
         )
         return (compiled, decision.level)
     }
 
     /// The preview for a dictation, with the line that says where the words went. Read from the
     /// prompt, never from Settings, which may have changed since: a guardrail fallback still
-    /// sent the words, even though the raw transcript is shown.
+    /// sent the words, even though the raw transcript is shown. `sent` is what any version of
+    /// this dictation sent, so a version made on this Mac never claims the words stayed here
+    /// when another one went out.
     static func dictationPreview(
         _ compiled: CompiledPrompt,
         destination: Destination,
-        attempted: EditLevel
+        attempted: EditLevel,
+        sent: SendLog.Sent?
     ) -> PreviewHUD {
-        let source = HUDCopy.source(for: compiled.sentTo, escalated: compiled.escalated)
+        let source = dictationSource(compiled, sent: sent)
         var notes: [String] = []
         if let note = HUDCopy.technicalNote(attempted: attempted, provider: compiled.sentTo ?? .local, level: compiled.level, usedRawFallback: compiled.usedRawFallback) {
             notes.append(note)
@@ -998,44 +1034,60 @@ final class DictationController {
         )
     }
 
+    static func dictationSource(_ compiled: CompiledPrompt, sent: SendLog.Sent?) -> String {
+        if compiled.sentTo == nil, let sent { return HUDCopy.sourceOfAnotherVersion(sent.choice.provider) }
+        return HUDCopy.source(for: compiled.sentTo, escalated: compiled.escalated)
+    }
+
+    /// The card while another level is written: the old text, dimmed. The new request may leave
+    /// at any moment, so the card stops saying the words stayed here before it does.
+    static func rewritingPreview(_ shown: PreviewHUD, at level: EditLevel, sent: SendLog.Sent?) -> PreviewHUD {
+        var stale = shown
+        stale.isStale = true
+        stale.notes = ["Rewriting at \(level.displayName)…"]
+        stale.source = sent.map { HUDCopy.source(for: $0.choice.provider) } ?? ""
+        return stale
+    }
+
     /// One compiler call with its deltas wired to the overlay.
     private func runCompiler(
         transcript: String,
         level: EditLevel,
         destination: Destination,
-        workspace: WorkspaceContext
+        workspace: WorkspaceContext,
+        sends: SendLog
     ) async throws -> CompiledPrompt {
         // The project's own words, so "aut midway" can come back as "auth middleware".
         // Spelling authority only: the compiler is told never to introduce a term from here
         // that the speaker did not say.
         let terms = vocabulary.terms(for: workspace)
         noteVocabulary(terms, workspace: workspace)
-        // Decided before sending: Settings can change while the rewrite runs.
-        let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: level, transcript: transcript)
-        let compiled = try await compiler.compile(
-            CompileRequest(
-                transcript: transcript,
-                level: level,
-                destination: destination.id,
-                instructions: destination.instructions,
-                vocabulary: terms
-            )
-        ) { [weak self] partial in
-            Task { @MainActor in
-                guard let self, case let .compiling(_, provider) = self.hud else { return }
-                self.hud = .compiling(partial: partial, provider: provider)
-                if self.trace.offset(of: .compileFirstToken) == nil {
-                    self.trace.mark(.compileFirstToken)
+        return try await rewriteLog(in: sends).track {
+            try await compiler.compile(
+                CompileRequest(
+                    transcript: transcript,
+                    level: level,
+                    destination: destination.id,
+                    instructions: destination.instructions,
+                    vocabulary: terms
+                )
+            ) { [weak self] partial in
+                Task { @MainActor in
+                    guard let self, case let .compiling(_, provider) = self.hud else { return }
+                    self.hud = .compiling(partial: partial, provider: provider)
+                    if self.trace.offset(of: .compileFirstToken) == nil {
+                        self.trace.mark(.compileFirstToken)
+                    }
                 }
             }
         }
-        return compiled.routed(by: choice)
     }
 
     private func insert(
         _ compiled: CompiledPrompt,
         transcript: Transcript,
         destination: Destination,
+        sends: SendLog,
         intendedFor bundleIdentifier: String? = nil,
         paste: PastePreview? = nil
     ) async throws {
@@ -1059,6 +1111,7 @@ final class DictationController {
                 compiled: compiled,
                 destination: destination,
                 status: .cancelled,
+                sends: sends,
                 paste: paste
             )
             return
@@ -1073,13 +1126,13 @@ final class DictationController {
             if !keepsClip { TextRescue.copy(compiled.text) }
             show(.failed(message: HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip)))
             hide(after: HUDCopy.rescueDuration)
-            record(transcript: transcript, compiled: compiled, destination: destination, status: .failed, paste: paste)
+            record(transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             return
         }
         trace.mark(.inserted)
         show(.inserted(into: destination.displayName, pasted: paste.map { !$0.isEdit } ?? false, landing: Landing(destinationID: destination.id)))
         hide(after: 1.0)
-        record(transcript: transcript, compiled: compiled, destination: destination, status: .inserted, paste: paste)
+        record(transcript: transcript, compiled: compiled, destination: destination, status: .inserted, sends: sends, paste: paste)
         lastInsert = (id: trace.id.uuidString, bundle: bundleIdentifier, at: Date())
         Log.timing.info("Dictation timings: \(self.trace.summary(), privacy: .public)")
     }
@@ -1111,6 +1164,7 @@ final class DictationController {
                         pending.compiled,
                         transcript: pending.transcript,
                         destination: pending.destination,
+                        sends: pending.sends,
                         intendedFor: pending.bundleIdentifier,
                         paste: pending.paste
                     )
@@ -1153,6 +1207,7 @@ final class DictationController {
                 compiled: pending.compiled,
                 destination: pending.destination,
                 status: .cancelled,
+                sends: pending.sends,
                 paste: pending.paste
             )
             show(.cancelled)
@@ -1164,11 +1219,43 @@ final class DictationController {
         }
     }
 
+    /// Stops the rewrite in progress. Its log is closed first, so once this returns it has either
+    /// sent the words and said so, or never will.
+    private func stopRewrite() {
+        rewriteSends?.close()
+        rewriteSends = nil
+        activeWork?.cancel()
+    }
+
+    /// Words just left for Claude: whatever is on screen while the rewrite runs says so.
+    private func noteSent(_ sent: SendLog.Sent, in dictation: SendLog) {
+        if case let .compiling(partial, _) = hud, dictation === currentSends {
+            hud = .compiling(partial: partial, provider: HUDCopy.providerLabel(sent.choice))
+        } else if var shown = lastPreview, shown.isStale, dictation === pending?.sends, case .preview = hud {
+            shown.source = HUDCopy.source(for: sent.choice.provider, escalated: sent.choice.escalated)
+            showPreview(shown)
+        }
+    }
+
+    /// A log for one rewrite of `dictation` that keeps the overlay honest as the words go.
+    private func rewriteLog(in dictation: SendLog) -> SendLog {
+        currentSends = dictation
+        let log = SendLog(partOf: dictation) { [weak self, weak dictation] sent in
+            Task { @MainActor in
+                guard let self, let dictation else { return }
+                self.noteSent(sent, in: dictation)
+            }
+        }
+        rewriteSends = log
+        return log
+    }
+
     /// Recompiles the same transcript at a different level, so a wrong guess costs one key
     /// rather than another recording.
     private func recompile(_ pending: Pending, at level: EditLevel) {
         previewSignals.noteLevel(level)
         let source = LevelHeuristic.source(for: level, transcript: pending.transcript.text)
+        stopRewrite()
         // Already compiled at this level: instant, nothing sent again.
         if let cached = pending.levels.cached(level) {
             var updated = pending
@@ -1176,19 +1263,17 @@ final class DictationController {
             updated.requestedLevel = level
             self.pending = updated
             startPreviewTimeout()
-            showPreview(Self.dictationPreview(cached, destination: pending.destination, attempted: level))
+            showPreview(Self.dictationPreview(cached, destination: pending.destination, attempted: level, sent: pending.sends.last))
             return
         }
         // Keep the current text up, dimmed, rather than blanking it for the 6 to 10 seconds a
         // subscription compile can take.
-        if var stale = lastPreview {
-            stale.isStale = true
-            stale.notes = ["Rewriting at \(level.displayName)…"]
-            showPreview(stale)
+        if let shown = lastPreview {
+            showPreview(Self.rewritingPreview(shown, at: level, sent: pending.sends.last))
         } else {
-            show(.compiling(partial: ""))
+            let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: level, transcript: source)
+            show(.compiling(partial: "", provider: HUDCopy.providerLabel(pending.sends.last?.choice ?? choice)))
         }
-        activeWork?.cancel()
         activeWork = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1200,9 +1285,12 @@ final class DictationController {
                         transcript: source,
                         level: level,
                         destination: pending.destination,
-                        workspace: self.capturedContext.workspace
+                        workspace: self.capturedContext.workspace,
+                        sends: pending.sends
                     )
                 }
+                // Answered, or another key pressed, while this one ran.
+                try Task.checkCancellation()
                 var updated = pending
                 updated.compiled = compiled
                 updated.requestedLevel = level
@@ -1214,7 +1302,8 @@ final class DictationController {
                 self.showPreview(Self.dictationPreview(
                     compiled,
                     destination: pending.destination,
-                    attempted: level
+                    attempted: level,
+                    sent: pending.sends.last
                 ))
             } catch where Self.isCancellation(error) {
                 // Superseded by another key press.
@@ -1224,7 +1313,10 @@ final class DictationController {
         }
     }
 
+    /// The card was answered, replaced or ran out. A rewrite still on its way must not send the
+    /// words after that, nor bring the card back when it finishes.
     private func clearPending() {
+        if pending != nil { stopRewrite() }
         pending = nil
         previewTimeout?.cancel()
         previewTimeout = nil
@@ -1289,13 +1381,39 @@ final class DictationController {
         status == .inserted && usedRawFallback ? .rawFallback : status
     }
 
+    /// The row for a dictation. `sent` is what any version of it sent: a version made on this Mac
+    /// is still recorded as sent, with the request that went, when another one left.
+    static func historyRow(
+        id: String,
+        said: String,
+        compiled: CompiledPrompt,
+        destination: Destination,
+        status: DictationRecord.Status,
+        sent: SendLog.Sent?
+    ) -> DictationRecord {
+        let ownRequest = compiled.sentTo == nil && sent != nil ? nil : compiled.requestJSON
+        return DictationRecord(
+            id: id,
+            createdAt: Date(),
+            destination: destination.id,
+            level: compiled.level.rawValue,
+            rawTranscript: said,
+            compiledText: compiled.text,
+            requestJSON: ownRequest ?? sent?.requestJSON,
+            status: historyStatus(status, usedRawFallback: compiled.usedRawFallback),
+            provider: (compiled.sentTo ?? sent?.choice.provider)?.rawValue ?? "local"
+        )
+    }
+
     private func record(
         transcript: Transcript,
         compiled: CompiledPrompt,
         destination: Destination,
         status: DictationRecord.Status,
+        sends: SendLog,
         paste: PastePreview? = nil
     ) {
+        let sent = sends.close()
         guard let queue = Database.queue else { return }
         // A Smart Paste writes its own row: what went into the field may hold a secret the
         // user copied, put back on this Mac, and history must never keep that.
@@ -1305,16 +1423,13 @@ final class DictationController {
             destination: destination,
             status: status,
             purpose: paste?.purpose ?? .paste
-        ) ?? DictationRecord(
+        ) ?? Self.historyRow(
             id: trace.id.uuidString,
-            createdAt: Date(),
-            destination: destination.id,
-            level: compiled.level.rawValue,
-            rawTranscript: transcript.text,
-            compiledText: compiled.text,
-            requestJSON: compiled.requestJSON,
-            status: Self.historyStatus(status, usedRawFallback: compiled.usedRawFallback),
-            provider: compiled.sentTo?.rawValue ?? "local"
+            said: transcript.text,
+            compiled: compiled,
+            destination: destination,
+            status: status,
+            sent: sent
         )
         record.app = listeningApp
         record.bundleId = recordedIdentity.bundleID

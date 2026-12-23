@@ -130,15 +130,20 @@ struct RoutingGenerator: TextGenerating {
         if decision.escalated {
             Log.compile.info("Self-correction detected; escalating from local to \(self.policy.compilePath.rawValue, privacy: .public)")
         }
-        let choice = decision.provider
-
-        switch choice {
-        case .local:
+        guard decision.provider != .local else {
             return try await local.generate(request, onDelta: onDelta)
-        case .subscription:
-            return try await subscription.generate(request, onDelta: onDelta)
-        case .apiKey:
-            return try await api.generate(request, onDelta: onDelta)
+        }
+
+        // Written down before it leaves, so the card and the history are right even if the
+        // answer never comes back.
+        let sent = SendLog.Sent(choice: decision, requestJSON: request.auditJSON())
+        try SendLog.current?.note(sent)
+        do {
+            let remote = decision.provider == .subscription ? subscription : api
+            return try await remote.generate(request, onDelta: onDelta)
+        } catch let error as GenerationError where error.isBeforeSending {
+            SendLog.current?.withdraw(sent)
+            throw error
         }
     }
 }

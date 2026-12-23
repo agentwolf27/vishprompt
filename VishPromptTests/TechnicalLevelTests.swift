@@ -293,7 +293,7 @@ final class TechnicalLevelTests: XCTestCase {
         for (choice, sentTo, line) in cases {
             let compiled = base.routed(by: choice)
             XCTAssertEqual(compiled.sentTo, sentTo)
-            let card = DictationController.dictationPreview(compiled, destination: .claudeCode, attempted: .full)
+            let card = DictationController.dictationPreview(compiled, destination: .claudeCode, attempted: .full, sent: nil)
             XCTAssertEqual(card.source, line)
         }
     }
