@@ -671,3 +671,17 @@ through when it is found on the PATH or in `~/.local/bin` (checked with a stand-
 Not run: `make test` and `make release`, which need macOS and Xcode; this session ran on Linux.
 `graphify update .` was not run: graphify is not installed here and nothing under VishPrompt/
 changed.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6; review by a separate Opus agent)
+
+The app now also looks for `claude` in `~/.local/bin`, where Claude Code's own installer puts it.
+Before, someone who installed it that way was told the command was missing. The usual system
+folders are still tried first, so an older Homebrew copy wins if both are there.
+
+Evidence:
+- `make test-class C=ClaudeCLIGeneratorTests` → "Executed 8 tests, with 0 failures", exit 0.
+- `make test` → "Executed 636 tests, with 22 tests skipped and 0 failures", exit 0.
+- With the new line taken out, the same class → "Executed 8 tests, with 3 failures", exit 2; then
+  the line was put back.
+
+Not checked: the installed app was not replaced, so nobody has seen it pick up the command there.
