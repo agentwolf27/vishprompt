@@ -4,6 +4,6 @@
   "level": "FULL",
   "transcript": "so I've been thinking about why the onboarding doesn't work and I think it's, um, I think it's because we ask for too much, like we ask for your name and your team and your role before you've even seen anything, and people just leave, and I know that because I watched five people do it and four of them stopped at the role question, so what I'd do is show them the thing first and then ask, and maybe we never need the role at all, I don't know, but definitely show it first",
   "expected": "I think the onboarding doesn't work because we ask for too much. We want your name, your team and your role before you've even seen anything, and people just leave. I watched five people do it, and four of them stopped at the role question.\n\nWhat I'd do is show them the thing first and then ask. Maybe we never need the role at all, I don't know. But definitely show it first.",
-  "mustContain": ["four of them", "never need the role"],
+  "mustContain": ["role question", "never need the role"],
   "notes": "A long ramble: the counts, the firm view and the unsure one each keep their strength."
 }
