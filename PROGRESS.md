@@ -766,3 +766,20 @@ Not checked: no live model has rewritten a technical-mode dictation, and nobody 
 into a microphone. Known limits, left as they are: only code-shaped invented words are rejected,
 so "caused by a missing Redis cache" would pass and has to be caught on the card; "make it
 technical and add a diagram" drops "make it technical" (Shift keeps it).
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6), after the second review
+
+The second review found an older bug on the same card. When every rewrite of what was said with a
+screenshot was rejected, the card said "Stayed on this Mac." and history said "local", although
+the words had gone to Claude. Both now go by what was sent, and history marks the row as a raw
+fallback. **Corrects** the counts in the entry above, which were taken before this fix.
+
+Evidence:
+- `make test-class C=TechnicalLevelTests` → "Executed 28 tests, with 0 failures", exit 0.
+- With the old rule put back → 6 failures, exit 2. With the check on empty words loosened → 4
+  failures, exit 2. Each hit only its own new test; then the code was restored.
+- `make test` → 661 tests, 1 failure, exit 2: the same `testFindsTheInstalledCommandOnThisMachine`
+  as before, fixed on `fix/claude-native-install`.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+
+Not checked: nobody has seen this card with a real rejected rewrite.
