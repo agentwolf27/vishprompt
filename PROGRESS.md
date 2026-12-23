@@ -823,3 +823,31 @@ made on this Mac, or press Esc or Return while a sent rewrite is still running, 
 history can still say the words stayed on this Mac. Proposed fix: remember on `Pending` that words
 were sent, set before the wait in `recompile`, and use it for the source line and history.
 No test covers the controller's own wiring.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6), "stayed on this Mac" is never said of words that were sent
+
+**Corrects** the known bug in the entry above, and the "names only the first place" gap in the one
+before it. What was sent is now written down at the moment it is sent (`SendLog`), once per
+dictation, and the card and history both read that. So it holds when you switch versions, change
+Settings partway, or when the Claude call fails, is rejected or is cancelled. A rejected or failed
+Smart Paste had the same bug, fixed too. A missing API key or `claude` command does not count as
+sent. Return, Esc and a new dictation now stop a rewrite still running, so nothing is sent after
+the history row is written.
+
+The code was written before its tests, so each old behaviour was put back to show them failing.
+A separate Opus agent reviewed it and found one regression: a cancelled API request was reported
+as a failure and could copy the raw words mid-paste. Fixed, tested, and checked again by the same
+reviewer: ready.
+
+Evidence:
+- `make test-class C=WhereTheWordsWentTests` → "WhereTheWordsWentTests passed" (18 tests), exit 0.
+- Old card, history, Smart Paste and screenshot rules put back → 9 of the first 17 tests fail,
+  exit 2. The log's own rules removed → 7 fail, exit 2. The cancelled-request fix removed → its
+  test fails, exit 2. Nothing noted when sent → 11 of 18 fail, exit 2. Work done on this Mac noted
+  as sent → 6 fail, exit 2. Restored each time; every one of the 18 failed at least once.
+- `make test` → "Executed 684 tests, with 22 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+
+Not covered: no test presses keys on the real card, so the controller's own wiring was checked by
+reading only, and nobody has seen it in the app. Older and not fixed: a new dictation started just
+as the last one finishes transcribing or rewriting may still let the old one show or insert.
