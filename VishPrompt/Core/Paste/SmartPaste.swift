@@ -60,7 +60,8 @@ struct SmartPasteRequest: Sendable {
 /// What a Smart Paste produced, in the two forms that must never be confused.
 struct SmartPasteResult: Equatable, Sendable {
     enum Outcome: Equatable, Sendable {
-        /// Inserted without any model: silence, a shell, a clip too big to send.
+        /// Inserted without a model's answer: silence, a shell, a clip too big to send, or a
+        /// request that failed. `sentTo` tells the last one apart.
         case asCopied
         /// A model reshaped the clip.
         case rewritten
@@ -199,19 +200,7 @@ struct SmartPaster: Sendable {
         guard provider != .local else { throw SmartPasteError.needsModel }
         guard consent.requestPermission(for: provider) else { throw SmartPasteError.needsConsent(provider) }
 
-        let generation = GenerationRequest(
-            system: SystemPrompt.paste,
-            user: SystemPrompt.pasteMessage(
-                clip: redaction.text,
-                instruction: instruction,
-                destination: destination.id,
-                destinationInstructions: destination.instructions,
-                vocabulary: request.vocabulary,
-                isEdit: request.purpose == .edit
-            ),
-            model: .haiku,
-            maxTokens: min(4_000, max(512, OutputChecks.wordCount(redaction.text) * 3))
-        )
+        let generation = Self.generation(for: request, redaction: redaction)
         let audit = generation.auditJSON()
 
         let accumulator = PasteAccumulator()
@@ -234,7 +223,8 @@ struct SmartPaster: Sendable {
                 requestJSON: audit,
                 note: "The rewrite \(reason), so the clip is shown as copied",
                 asCopiedText: asCopied,
-                asCopiedHistoryText: Self.historyForm(of: asCopied, redaction: redaction)
+                asCopiedHistoryText: Self.historyForm(of: asCopied, redaction: redaction),
+                sentTo: provider
             )
         }
 
@@ -266,8 +256,12 @@ struct SmartPaster: Sendable {
 
     /// The clip unchanged for this destination, with no model involved. What a failed or
     /// unreachable provider falls back to: never a blank, never the user's words lost.
-    func unchanged(_ request: SmartPasteRequest, note: String?) -> SmartPasteResult {
+    ///
+    /// `error` is what ended a request. Unless it came before sending, the clip may have left the
+    /// Mac, and the result says so.
+    func unchanged(_ request: SmartPasteRequest, note: String?, afterFailing error: (any Error)? = nil) -> SmartPasteResult {
         let redaction = Redactor.redact(request.clip, exempt: Set(request.vocabulary))
+        let sent = error != nil && provider != .local && (error as? GenerationError)?.isBeforeSending != true
         let toModel = Self.modelDestinations.contains(request.destination.id)
         let text = request.destination.id == "shell"
             ? request.clip
@@ -276,9 +270,28 @@ struct SmartPaster: Sendable {
             insertText: text,
             historyText: Self.historyForm(of: text, redaction: redaction),
             outcome: .asCopied,
+            requestJSON: sent ? Self.generation(for: request, redaction: redaction).auditJSON() : nil,
             note: note,
             asCopiedText: text,
-            asCopiedHistoryText: Self.historyForm(of: text, redaction: redaction)
+            asCopiedHistoryText: Self.historyForm(of: text, redaction: redaction),
+            sentTo: sent ? provider : nil
+        )
+    }
+
+    /// The request for an instruction: the clip with its secrets taken out, and what was said.
+    private static func generation(for request: SmartPasteRequest, redaction: Redaction) -> GenerationRequest {
+        GenerationRequest(
+            system: SystemPrompt.paste,
+            user: SystemPrompt.pasteMessage(
+                clip: redaction.text,
+                instruction: request.instruction.trimmingCharacters(in: .whitespacesAndNewlines),
+                destination: request.destination.id,
+                destinationInstructions: request.destination.instructions,
+                vocabulary: request.vocabulary,
+                isEdit: request.purpose == .edit
+            ),
+            model: .haiku,
+            maxTokens: min(4_000, max(512, OutputChecks.wordCount(redaction.text) * 3))
         )
     }
 

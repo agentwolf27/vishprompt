@@ -122,7 +122,7 @@ struct ClaudeCLIGenerator: TextGenerating {
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
-            throw GenerationError.transport("The claude command line tool was not found. Install it, or switch to an API key in settings.")
+            throw GenerationError.commandNotFound
         }
 
         let process: Process

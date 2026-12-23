@@ -39,6 +39,13 @@ enum GenerationError: Error, LocalizedError, Equatable {
     case cancelled
     case transport(String)
 
+    /// The `claude` command is not installed.
+    static let commandNotFound = GenerationError.transport("The claude command line tool was not found. Install it, or switch to an API key in settings.")
+
+    /// True when it failed before anything could leave the Mac. Every other failure may have
+    /// come after the words went out.
+    var isBeforeSending: Bool { self == .missingAPIKey || self == .commandNotFound }
+
     /// What happened, in words someone can act on. The raw status and body stay in the log;
     /// the overlay gets the cause and, from the caller, the way out.
     var errorDescription: String? {

@@ -34,9 +34,13 @@ struct Compiler: PromptCompiling {
     }
 
     /// Reads the policy on every request, so a provider changed in Settings applies to the next
-    /// dictation, and the overlay's "sent to" line, which reads the same source, stays true.
-    init(policySource: @escaping @Sendable () -> ProviderPolicy, guardrails: Guardrails = .default) {
-        self.generatorForLevel = { level in RoutingGenerator(policy: policySource(), level: level) }
+    /// dictation. Where the words really went is noted by `RoutingGenerator` in `SendLog`.
+    init(
+        policySource: @escaping @Sendable () -> ProviderPolicy,
+        guardrails: Guardrails = .default,
+        route: @escaping @Sendable (ProviderPolicy, EditLevel) -> RoutingGenerator = { RoutingGenerator(policy: $0, level: $1) }
+    ) {
+        self.generatorForLevel = { level in route(policySource(), level) }
         self.guardrails = guardrails
         self.localRetry = LocalGenerator()
     }

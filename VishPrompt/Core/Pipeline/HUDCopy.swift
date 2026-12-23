@@ -84,9 +84,19 @@ enum HUDCopy {
         return escalated ? line + " You corrected yourself, so a model resolved it." : line
     }
 
-    static func pasteSource(for provider: ProviderChoice?, rewritten: Bool, isEdit: Bool = false) -> String {
+    /// The same line under a version made on this Mac, when another version of the same
+    /// dictation was sent, even if that rewrite never finished.
+    static func sourceOfAnotherVersion(_ provider: ProviderChoice) -> String {
+        "Sent your words to \(provider.destinationPhrase) for another version."
+    }
+
+    /// `failed` is a request that may have arrived although no answer came back.
+    static func pasteSource(for provider: ProviderChoice?, rewritten: Bool, isEdit: Bool = false, failed: Bool = false) -> String {
         guard rewritten, let provider, provider != .local else { return "Stayed on this Mac." }
         let what = isEdit ? "selected" : "copied"
+        if failed {
+            return "The \(what) text, with known secret shapes removed, and your instruction may have reached \(provider.destinationPhrase)."
+        }
         return "Sent the \(what) text, with known secret shapes removed, and your instruction to \(provider.destinationPhrase)."
     }
 
