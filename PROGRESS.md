@@ -685,3 +685,16 @@ Evidence:
   the line was put back.
 
 Not checked: the installed app was not replaced, so nobody has seen it pick up the command there.
+
+The golden set has 40 cases: 33 new ones, all invented, none a real dictation. Its old check only
+counted files, so it would have passed without any case going through a rewrite model. The plan now
+has two lines: the cases exist and pass the guardrails (ticked), and the set has been run through
+a model (open; it needs a runner, and spends Claude usage). The README no longer says that every
+prompt change runs these, because nothing does yet.
+
+Evidence:
+- `make test-class C=GoldenSetTests` → "Executed 6 tests, with 0 failures", exit 0.
+- `make test` → 633 tests, 22 skipped, 1 failure, exit 2: `testFindsTheInstalledCommandOnThisMachine`,
+  which `dev` has too. The fix is on `fix/claude-native-install`.
+
+Not checked: how well the rewrite prompt does on any of the 40.
