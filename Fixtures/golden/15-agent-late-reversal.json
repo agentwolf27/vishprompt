@@ -1,0 +1,9 @@
+{
+  "id": "agent-late-reversal",
+  "destination": "claude_code",
+  "level": "FULL",
+  "transcript": "add a dark mode toggle to the settings page and put it at the top, make it a switch, actually no scratch that, put it at the bottom under notifications, and um it should remember what you picked after a restart",
+  "expected": "Add a dark mode toggle to the settings page, as a switch at the bottom under notifications. It should remember the choice after a restart.",
+  "mustContain": ["bottom", "notifications"],
+  "notes": "Scratch that cancels only the position. The switch, said before the reversal, stays."
+}

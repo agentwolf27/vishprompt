@@ -1,0 +1,9 @@
+{
+  "id": "document-false-start",
+  "destination": "document",
+  "level": "LIGHT",
+  "transcript": "the reason we, well, what I noticed was that people stopped reading after the first screen",
+  "expected": "What I noticed was that people stopped reading after the first screen.",
+  "mustContain": ["What I noticed"],
+  "notes": "An abandoned opening with no correction phrase to mark it."
+}

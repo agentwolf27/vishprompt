@@ -1,0 +1,9 @@
+{
+  "id": "message-sensitive-no",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "hey I'm really sorry but um I can't make it on saturday, I've just got too much on right now",
+  "expected": "hey, I'm really sorry but I can't make it on Saturday. I've just got too much on right now",
+  "mustContain": ["can't make it"],
+  "notes": "An apology keeps its warmth and its reason, with nothing softened or added."
+}

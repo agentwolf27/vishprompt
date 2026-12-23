@@ -1,0 +1,9 @@
+{
+  "id": "agent-short-approval",
+  "destination": "claude_code",
+  "level": "LIGHT",
+  "transcript": "yeah go with the second one but uh skip the migration for now",
+  "expected": "Yeah, go with the second one, but skip the migration for now.",
+  "mustContain": ["the second one"],
+  "notes": "A reply to an agent's options. 'The second one' must not be expanded into a guess."
+}

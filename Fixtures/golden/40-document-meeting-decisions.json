@@ -1,0 +1,9 @@
+{
+  "id": "document-meeting-decisions",
+  "destination": "document",
+  "level": "MEDIUM",
+  "transcript": "notes from today, we decided to drop the android version for now, alex is going to write to the beta people, and we still don't know about pricing so that's open",
+  "expected": "Notes from today: we decided to drop the Android version for now. Alex is going to write to the beta people. We still don't know about pricing, so that's open.",
+  "mustContain": ["for now", "pricing"],
+  "notes": "A decision, an owner and an open question stay three different things."
+}

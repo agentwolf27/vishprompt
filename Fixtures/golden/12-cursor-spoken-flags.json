@@ -1,0 +1,9 @@
+{
+  "id": "cursor-spoken-flags",
+  "destination": "cursor",
+  "level": "LIGHT",
+  "transcript": "run the tests with dash dash watch and uh dash dash coverage off",
+  "expected": "Run the tests with --watch and --coverage off.",
+  "mustContain": ["--watch", "--coverage off"],
+  "notes": "Flags spoken as words become dashes. LIGHT, so nothing is reordered."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "already-clean",
+  "destination": "chat",
+  "level": "LIGHT",
+  "transcript": "Which of these two layouts is easier to read on a small screen?",
+  "expected": "Which of these two layouts is easier to read on a small screen?",
+  "mustContain": [],
+  "notes": "Already clean input is returned unchanged."
+}

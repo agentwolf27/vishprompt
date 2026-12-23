@@ -1,0 +1,9 @@
+{
+  "id": "email-amounts",
+  "destination": "email",
+  "level": "LIGHT",
+  "transcript": "the total comes to one thousand two hundred and fifty dollars and it's due on the fifteenth of march",
+  "expected": "The total comes to $1,250 and it's due on the 15th of March.",
+  "mustContain": ["March"],
+  "notes": "Money and dates become figures without changing value or order."
+}

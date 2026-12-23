@@ -1,0 +1,9 @@
+{
+  "id": "message-time-correction",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "let's meet at three, no sorry four thirty, at the usual place",
+  "expected": "let's meet at 4:30, at the usual place",
+  "mustContain": ["usual place"],
+  "notes": "A corrected time: only the final one may remain."
+}

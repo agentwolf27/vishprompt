@@ -1,0 +1,9 @@
+{
+  "id": "email-new-paragraph",
+  "destination": "email",
+  "level": "LIGHT",
+  "transcript": "thanks for sending the photos over new paragraph I'll pick my favourites this weekend and um send you the list on monday",
+  "expected": "Thanks for sending the photos over.\n\nI'll pick my favourites this weekend and send you the list on Monday.",
+  "mustContain": ["\n\n", "favourites"],
+  "notes": "A spoken layout command, and British spelling left alone."
+}

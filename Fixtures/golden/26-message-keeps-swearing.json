@@ -1,0 +1,9 @@
+{
+  "id": "message-keeps-swearing",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "damn that demo went so well, um honestly didn't expect that",
+  "expected": "damn, that demo went so well. honestly didn't expect that",
+  "mustContain": ["damn"],
+  "notes": "Mild swearing and lower case are the speaker's register, so both stay."
+}

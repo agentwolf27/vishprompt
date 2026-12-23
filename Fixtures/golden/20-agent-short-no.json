@@ -1,0 +1,9 @@
+{
+  "id": "agent-short-no",
+  "destination": "claude_code",
+  "level": "LIGHT",
+  "transcript": "no no no don't delete that, put it back",
+  "expected": "No, don't delete that. Put it back.",
+  "mustContain": ["don't delete that"],
+  "notes": "A stuttered refusal: the stutter goes, the refusal stays."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "message-shopping-list",
+  "destination": "message",
+  "level": "MEDIUM",
+  "transcript": "can you grab um eggs and milk and that bread we like, oh and dish soap, and if they have it the good coffee",
+  "expected": "can you grab:\n- eggs\n- milk\n- that bread we like\n- dish soap\n- the good coffee, if they have it",
+  "mustContain": ["if they have it"],
+  "notes": "An enumeration becomes a list, and the condition stays on the one item it belongs to."
+}

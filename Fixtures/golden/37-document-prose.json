@@ -1,0 +1,9 @@
+{
+  "id": "document-prose",
+  "destination": "document",
+  "level": "MEDIUM",
+  "transcript": "okay so the main thing I learned is that um small releases are less scary, we used to ship once a month and every release was like a big event, now we ship every day and nobody notices, and that's kind of the point",
+  "expected": "The main thing I learned is that small releases are less scary. We used to ship once a month, and every release was a big event. Now we ship every day and nobody notices, and that's kind of the point.",
+  "mustContain": ["kind of the point"],
+  "notes": "Prose in the speaker's voice. 'Like' goes as a filler; 'kind of' stays because it hedges."
+}

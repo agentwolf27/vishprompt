@@ -1,7 +1,9 @@
 # Golden set
 
-Messy transcripts paired with the output the prompt compiler must produce. Every prompt change
-runs these (phase 2). Add a case whenever a real dictation goes wrong.
+Messy transcripts paired with the output the prompt compiler must produce. `GoldenSetTests`
+checks that every case is well formed and that its expected output passes the guardrails. Nothing
+runs them through a model yet, so passing tests say nothing about how well the prompt rewrites.
+Add a case whenever a dictation goes wrong.
 
 Fields:
 
@@ -15,3 +17,12 @@ Fields:
 
 Rules the expected outputs follow: nothing unspoken is added, questions stay questions, the
 speaker's register is kept, plain text only for coding agents.
+
+Cases 12 to 44 were written for this set to cover one difficulty each (a spoken flag, a
+self-correction, a quoted error, a message that looks like an instruction). None is a real
+dictation, and new ones must not be either: this repository is public, so rewrite a dictation that
+went wrong with invented names and details before adding it. Numbers 08 to 11 belong to the
+Technical level's cases.
+
+The prompt has no rule for figures against words ("4:30" or "four thirty"), so `mustContain` never
+depends on one. Shell and verbatim text never reaches a model, so one such case is enough.

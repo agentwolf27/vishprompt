@@ -1,0 +1,9 @@
+{
+  "id": "codex-snake-case",
+  "destination": "codex",
+  "level": "LIGHT",
+  "transcript": "add a max retries setting snake case next to the timeout one in config dot yaml",
+  "expected": "Add a max_retries setting (snake_case) next to the timeout one in config.yaml.",
+  "mustContain": ["max_retries", "config.yaml"],
+  "notes": "Snake case and a dotted file name, both spoken. The case instruction stays in brackets, as in the prompt's own example."
+}

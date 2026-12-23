@@ -1,0 +1,9 @@
+{
+  "id": "agent-ask-first",
+  "destination": "claude_code",
+  "level": "FULL",
+  "transcript": "I want to move the image uploads out of the main server into their own worker thing, I'm not sure how the queue should work though, so ask me any questions you have before you start and don't change anything until I say go",
+  "expected": "Move the image uploads out of the main server into their own worker. I'm not sure how the queue should work, so ask me any questions before you start. Don't change anything until I say go.",
+  "mustContain": ["questions", "until I say go"],
+  "notes": "Uncertainty stays uncertain, and the wait-for-me instruction survives."
+}

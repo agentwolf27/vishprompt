@@ -1,0 +1,9 @@
+{
+  "id": "chat-code-request",
+  "destination": "chat",
+  "level": "LIGHT",
+  "transcript": "write me a python function that reverses a string",
+  "expected": "Write me a Python function that reverses a string.",
+  "mustContain": ["Python function"],
+  "notes": "The strongest pull towards answering: the rewriter must pass the request on, with no code."
+}
