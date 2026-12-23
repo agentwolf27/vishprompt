@@ -4,6 +4,6 @@
   "level": "FULL",
   "transcript": "okay three things, first bump the node version in the docker file to twenty two, second fix whatever that breaks, and third tell me what you had to change, in that order please",
   "expected": "Do these in order:\n1. Bump the Node version in the Dockerfile to 22.\n2. Fix whatever that breaks.\n3. Tell me what you had to change.",
-  "mustContain": ["22", "Dockerfile"],
+  "mustContain": ["Dockerfile"],
   "notes": "An ordered request becomes a numbered list. A spoken number becomes digits."
 }

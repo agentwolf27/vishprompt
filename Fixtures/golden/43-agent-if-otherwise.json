@@ -4,6 +4,6 @@
   "level": "FULL",
   "transcript": "run the build and if it passes uh tag it, otherwise just tell me what broke, don't try to fix it",
   "expected": "Run the build. If it passes, tag it. Otherwise just tell me what broke, don't try to fix it.",
-  "mustContain": ["passes", "what broke", "try to fix it"],
+  "mustContain": ["passes", "tag", "what broke", "try to fix it"],
   "notes": "Two branches and a limit on one of them. Neither branch may become the only instruction."
 }

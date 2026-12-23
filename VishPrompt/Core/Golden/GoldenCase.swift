@@ -1,8 +1,8 @@
 import Foundation
 
 /// One entry in the golden set: a messy transcript and the output the compiler must produce.
-/// Fixtures live in `Fixtures/golden/*.json`; the test target validates them and phase 2 runs
-/// the compiler against them on every prompt change.
+/// Fixtures live in `Fixtures/golden/*.json`; the test target checks their
+/// form and guardrails. Nothing runs the compiler against them yet.
 struct GoldenCase: Codable, Equatable, Identifiable, Sendable {
     enum Destination: String, Codable, Sendable {
         case claudeCode = "claude_code"

@@ -3,7 +3,7 @@
   "destination": "claude_code",
   "level": "FULL",
   "transcript": "um so the search results page is slow, like really slow, I want you to make it faster but do not change the api and don't touch anything in the billing folder and uh keep the tests passing",
-  "expected": "Make the search results page faster. It is really slow right now.\n\nDo not change the API, don't touch anything in the billing folder, and keep the tests passing.",
+  "expected": "Make the search results page faster. It is really slow.\n\nDo not change the API, don't touch anything in the billing folder, and keep the tests passing.",
   "mustContain": ["API", "billing folder"],
   "notes": "Constraints survive in full. No cause for the slowness is guessed."
 }
