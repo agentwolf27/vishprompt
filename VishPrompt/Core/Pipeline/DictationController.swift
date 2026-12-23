@@ -990,7 +990,7 @@ final class DictationController {
         } else {
             let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: transcript)
             source = HUDCopy.source(for: choice.provider, escalated: choice.escalated)
-            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider) {
+            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider, result: compiled) {
                 notes.append(note)
             }
         }
@@ -1175,6 +1175,7 @@ final class DictationController {
     /// rather than another recording.
     private func recompile(_ pending: Pending, at level: EditLevel) {
         previewSignals.noteLevel(level)
+        let source = LevelHeuristic.source(for: level, transcript: pending.transcript.text)
         // Already compiled at this level: instant, nothing sent again.
         if let cached = pending.levels.cached(level) {
             var updated = pending
@@ -1182,7 +1183,7 @@ final class DictationController {
             updated.requestedLevel = level
             self.pending = updated
             startPreviewTimeout()
-            showPreview(dictationPreview(cached, destination: pending.destination, attempted: level, transcript: pending.transcript.text))
+            showPreview(dictationPreview(cached, destination: pending.destination, attempted: level, transcript: source))
             return
         }
         // Keep the current text up, dimmed, rather than blanking it for the 6 to 10 seconds a
@@ -1200,16 +1201,16 @@ final class DictationController {
             do {
                 var compiled: CompiledPrompt
                 if level == .verbatim {
-                    compiled = CompiledPrompt(text: pending.transcript.text, level: .verbatim)
+                    compiled = CompiledPrompt(text: source, level: .verbatim)
                 } else {
                     compiled = try await self.runCompiler(
-                        transcript: pending.transcript.text,
+                        transcript: source,
                         level: level,
                         destination: pending.destination,
                         workspace: self.capturedContext.workspace
                     )
                 }
-                compiled.sentTo = Self.sentTo(attempted: level, transcript: pending.transcript.text)
+                compiled.sentTo = Self.sentTo(attempted: level, transcript: source)
                 var updated = pending
                 updated.compiled = compiled
                 updated.requestedLevel = level
@@ -1222,7 +1223,7 @@ final class DictationController {
                     compiled,
                     destination: pending.destination,
                     attempted: level,
-                    transcript: pending.transcript.text
+                    transcript: source
                 ))
             } catch where Self.isCancellation(error) {
                 // Superseded by another key press.
