@@ -803,3 +803,23 @@ Evidence:
 Known gap: the card names only the first place the words went. If this Mac's cleanup is rejected
 and a retry goes to the API, it still says this Mac. No test drives the whole screenshot path
 through the controller, and nobody has seen these cards in the app.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6), where the words went is decided before sending
+
+A normal dictation's card and history worked out where the words had gone from Settings, after the
+rewrite came back. Changing Settings meanwhile could make them say "Stayed on this Mac." for words
+that were sent. `dev` has this bug too. The choice is now made just before sending and kept with
+the prompt. A separate Opus agent reviewed the fix and found no regression.
+
+Evidence:
+- `make test-class C=TechnicalLevelTests` → 30 tests, "TechnicalLevelTests passed", exit 0.
+- `make test` → "Executed 666 tests, with 22 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+- With the card reading Settings again → 3 failures, exit 2; then the code was restored.
+
+Known bug, older than this branch, not fixed: `sentTo` belongs to the version on the card, not to
+the whole dictation. If one version was rewritten by Claude and you then switch the card to one
+made on this Mac, or press Esc or Return while a sent rewrite is still running, the card or
+history can still say the words stayed on this Mac. Proposed fix: remember on `Pending` that words
+were sent, set before the wait in `recompile`, and use it for the source line and history.
+No test covers the controller's own wiring.
