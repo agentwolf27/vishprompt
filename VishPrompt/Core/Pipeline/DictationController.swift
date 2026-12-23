@@ -109,10 +109,10 @@ final class DictationController {
         var result: ScreenshotPromptResult
         var showingWithout: Bool
         var heard: String
-        /// What was heard without a spoken level phrase: the words that were sent, if any.
-        var asked: String
         /// The level the words were sent at, which a rejected rewrite does not end up with.
         var attempted: EditLevel
+        /// Where the words went, decided as they were sent: Settings can change while the card is up.
+        var choice: RoutingGenerator.Choice?
 
         var text: String { showingWithout ? result.withoutScreenshot : result.text }
     }
@@ -734,10 +734,8 @@ final class DictationController {
 
         let override: EditLevel? = modifiers.contains(.control) ? .full : nil
         let decision = LevelHeuristic.decide(transcript: transcript.text, destination: destination, override: override)
-        let fixProvider = transcript.isEmpty || decision.level == .verbatim
-            ? nil
-            : HUDCopy.providerLabel(RoutingGenerator.choice(policy: ProviderSettings.live(), level: decision.level, transcript: decision.transcript))
-        show(.compiling(partial: transcript.isEmpty ? "" : "Writing the prompt…", provider: fixProvider))
+        let choice = Self.fixChoice(asked: decision.transcript, level: decision.level, policy: ProviderSettings.live())
+        show(.compiling(partial: transcript.isEmpty ? "" : "Writing the prompt…", provider: choice.map { HUDCopy.providerLabel($0) }))
         let prompter = ScreenshotPrompter(compiler: compiler)
         let result = try await prompter.build(
             ask: decision.transcript,
@@ -753,11 +751,11 @@ final class DictationController {
         }
         trace.mark(.compileDone)
 
-        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, asked: decision.transcript, attempted: decision.level)
+        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level, choice: choice)
         previewSignals = PreviewSignals()
         pending = Pending(
             transcript: transcript,
-            compiled: Self.compiledFix(fix, policy: ProviderSettings.live()),
+            compiled: Self.compiledFix(fix),
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
             fix: fix
@@ -768,16 +766,17 @@ final class DictationController {
         showFix(fix, destination: destination)
     }
 
-    /// Which provider a screenshot prompt's words went to. Nil when no rewrite was asked for.
-    /// Decided from what was attempted: a raw fallback keeps no request, but its words were sent.
-    static func fixChoice(_ fix: FixPreview, policy: ProviderPolicy) -> RoutingGenerator.Choice? {
-        guard fix.attempted != .verbatim, !fix.asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return RoutingGenerator.choice(policy: policy, level: fix.attempted, transcript: fix.asked)
+    /// Which provider a screenshot prompt's words go to. Nil when there is nothing to rewrite.
+    /// `asked` is what was heard without a spoken level phrase. Decided before sending, never from
+    /// the result: a raw fallback keeps no request, but its words were sent.
+    static func fixChoice(asked: String, level: EditLevel, policy: ProviderPolicy) -> RoutingGenerator.Choice? {
+        guard level != .verbatim, !asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return RoutingGenerator.choice(policy: policy, level: level, transcript: asked)
     }
 
     /// What a screenshot prompt inserts and records in history.
-    static func compiledFix(_ fix: FixPreview, policy: ProviderPolicy) -> CompiledPrompt {
-        let provider = fixChoice(fix, policy: policy)?.provider
+    static func compiledFix(_ fix: FixPreview) -> CompiledPrompt {
+        let provider = fix.choice?.provider
         return CompiledPrompt(
             text: fix.text,
             level: fix.result.level,
@@ -788,7 +787,7 @@ final class DictationController {
     }
 
     private func showFix(_ fix: FixPreview, destination: Destination) {
-        let choice = Self.fixChoice(fix, policy: ProviderSettings.live())
+        let choice = fix.choice
         let notes = HUDCopy.fixNotes(fix.result, showingWithout: fix.showingWithout, attempted: fix.attempted, provider: choice?.provider)
         var source = HUDCopy.source(for: nil)
         if let choice {
@@ -1301,6 +1300,12 @@ final class DictationController {
         Log.app.error("Dictation failed: \(message, privacy: .public)")
     }
 
+    /// "Inserted as said" is only true of words that were inserted: a cancelled or failed one
+    /// keeps its own status even when every rewrite was rejected.
+    static func historyStatus(_ status: DictationRecord.Status, usedRawFallback: Bool) -> DictationRecord.Status {
+        status == .inserted && usedRawFallback ? .rawFallback : status
+    }
+
     private func record(
         transcript: Transcript,
         compiled: CompiledPrompt,
@@ -1325,7 +1330,7 @@ final class DictationController {
             rawTranscript: transcript.text,
             compiledText: compiled.text,
             requestJSON: compiled.requestJSON,
-            status: compiled.usedRawFallback ? .rawFallback : status,
+            status: Self.historyStatus(status, usedRawFallback: compiled.usedRawFallback),
             provider: compiled.sentTo?.rawValue ?? "local"
         )
         record.app = listeningApp
