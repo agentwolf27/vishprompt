@@ -246,6 +246,37 @@ final class TechnicalLevelTests: XCTestCase {
                        [HUDCopy.readLines(2), HUDCopy.rawFallback])
     }
 
+    /// Every rewrite was rejected, so no request is kept, but the words still went out: the card
+    /// and history must not say they stayed on this Mac.
+    @MainActor
+    func testARejectedScreenshotRewriteStillSaysItsWordsWereSent() async throws {
+        let said = "the top bar jumps around while the page loads"
+        let compiler = Compiler(generator: RecordingGenerator { _ in "Fix the useEffect in src/Header.tsx." })
+        let result = try await ScreenshotPrompter(compiler: compiler).build(
+            ask: said, screenshot: ScreenshotText(text: "Error: boom", lineCount: 1),
+            destination: .claudeCode, level: .technical, vocabulary: [])
+        XCTAssertNil(result.requestJSON)
+        for without in [false, true] {
+            let fix = DictationController.FixPreview(result: result, showingWithout: without, heard: "technical mode, " + said,
+                                                     asked: said, attempted: .technical)
+            XCTAssertEqual(DictationController.fixChoice(fix, policy: ProviderPolicy())?.provider, .subscription)
+            let compiled = DictationController.compiledFix(fix, policy: ProviderPolicy())
+            XCTAssertEqual(compiled.sentTo, .subscription)
+            XCTAssertTrue(compiled.usedRawFallback, "history calls it a raw fallback, not a plain insert")
+        }
+    }
+
+    @MainActor
+    func testAScreenshotPromptWithNothingToSendSaysItStayedOnThisMac() {
+        let result = ScreenshotPromptResult(text: "x", withoutScreenshot: "", level: .verbatim, lineCount: 2)
+        for (heard, asked, level) in [("", "", EditLevel.full), ("technical mode", "", .technical), ("technical mode", " \n", .technical),
+                                      ("fix this", "fix this", .verbatim)] {
+            let fix = DictationController.FixPreview(result: result, showingWithout: false, heard: heard, asked: asked, attempted: level)
+            XCTAssertNil(DictationController.fixChoice(fix, policy: ProviderPolicy()), "\(heard) at \(level)")
+            XCTAssertNil(DictationController.compiledFix(fix, policy: ProviderPolicy()).sentTo)
+        }
+    }
+
     func testAShellPromptStillObeysTheSpokenPhraseButPreviews() {
         let decision = LevelHeuristic.decide(transcript: "technical mode, list the files", destination: .shell)
         XCTAssertEqual(decision.level, .technical)
