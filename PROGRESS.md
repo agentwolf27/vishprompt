@@ -783,3 +783,23 @@ Evidence:
 - `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
 
 Not checked: nobody has seen this card with a real rejected rewrite.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6), after the third review and a rebase
+
+Rebased onto `dev`, which now has the `claude` location fix, so the one failure in the entries
+above is gone. The third review (a separate Opus agent) found two more bugs, both fixed:
+- Cancelling a card, or a failed paste, after every rewrite was rejected was stored as "Inserted
+  as said". It keeps "Cancelled" or "Failed" now. Ordinary dictations had this bug before.
+- The screenshot card worked out where the words went each time it was drawn, so changing Settings
+  while it was open could make it say "Stayed on this Mac." It is now decided once, before sending.
+
+Evidence:
+- `make test-class C=TechnicalLevelTests` → "Executed 29 tests, with 0 failures", exit 0.
+- `make test` → "Executed 665 tests, with 22 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+- With the status rule loosened, and with sent words read as local again → 2 failures and exit 2
+  each time, only in the test written for it; then the code was restored.
+
+Known gap: the card names only the first place the words went. If this Mac's cleanup is rejected
+and a retry goes to the API, it still says this Mac. No test drives the whole screenshot path
+through the controller, and nobody has seen these cards in the app.
