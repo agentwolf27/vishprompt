@@ -698,3 +698,15 @@ Evidence:
   which `dev` has too. The fix is on `fix/claude-native-install`.
 
 Not checked: how well the rewrite prompt does on any of the 40.
+
+## 2026-12-23 — Claude (VishPrompt lead session, Opus 5.6), after the second review of the golden set
+
+A separate Opus agent read the replaced cases. Two were unfair and are corrected: one expected
+"right now", which nobody said, and one insisted on the figure 22 where the README allows words.
+Two checks were made less brittle or more complete, and an old comment that said the compiler runs
+against these on every prompt change is corrected. Rebased onto `dev`, which clears the failure in
+the entry above.
+
+Evidence:
+- `make test-class C=GoldenSetTests` → "Executed 6 tests, with 0 failures", exit 0.
+- `make test` → "Executed 636 tests, with 22 tests skipped and 0 failures", exit 0.
