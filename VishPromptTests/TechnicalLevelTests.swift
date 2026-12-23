@@ -278,6 +278,26 @@ final class TechnicalLevelTests: XCTestCase {
         }
     }
 
+    /// The card is drawn from what was decided before sending, not from Settings, which may have
+    /// changed since. Settings hold one answer at a time, so a card that read them would get at
+    /// least one of these wrong whatever they say.
+    @MainActor
+    func testTheCardSaysWhereTheWordsWentWhateverSettingsSayNow() {
+        let base = CompiledPrompt(text: "x", level: .full)
+        let cases: [(RoutingGenerator.Choice?, ProviderChoice?, String)] = [
+            (.init(provider: .subscription, escalated: false), .subscription, HUDCopy.source(for: .subscription)),
+            (.init(provider: .apiKey, escalated: true), .apiKey, HUDCopy.source(for: .apiKey, escalated: true)),
+            (.init(provider: .local, escalated: false), nil, "Stayed on this Mac."),
+            (nil, nil, "Stayed on this Mac."),
+        ]
+        for (choice, sentTo, line) in cases {
+            let compiled = base.routed(by: choice)
+            XCTAssertEqual(compiled.sentTo, sentTo)
+            let card = DictationController.dictationPreview(compiled, destination: .claudeCode, attempted: .full)
+            XCTAssertEqual(card.source, line)
+        }
+    }
+
     /// Cancelling words that every rewrite was rejected for is still a cancel.
     @MainActor
     func testARawFallbackIsOnlyCalledInsertedWhenItWasInserted() {

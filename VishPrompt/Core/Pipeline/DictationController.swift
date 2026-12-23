@@ -604,14 +604,13 @@ final class DictationController {
                 return
             }
 
-            var (compiled, attempted) = try await compile(
+            let (compiled, attempted) = try await compile(
                 transcript: transcript.text,
                 destination: destination,
                 context: context,
                 modifiers: modifiers
             )
             trace.mark(.compileDone)
-            compiled.sentTo = Self.sentTo(attempted: attempted, transcript: transcript.text)
 
             if Self.needsPreview(destinationRequires: destination.requiresPreview, startedByTap: startedByTapForThisRun,
                                  technical: attempted == .technical) {
@@ -629,7 +628,7 @@ final class DictationController {
                 monitor.setPreviewMode(true)
                 startPreviewTimeout()
                 trace.mark(.previewShown)
-                showPreview(dictationPreview(compiled, destination: destination, attempted: attempted, transcript: transcript.text))
+                showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted))
                 Log.timing.info("Preview ready: \(self.trace.summary(), privacy: .public)")
             } else {
                 try await insert(
@@ -687,14 +686,6 @@ final class DictationController {
                 self.hide(after: 0.8)
             }
         }
-    }
-
-    /// Where a compile at `attempted` sent the words, by the same rule the router uses. Nil
-    /// when nothing left the Mac.
-    static func sentTo(attempted: EditLevel, transcript: String) -> ProviderChoice? {
-        guard attempted != .verbatim else { return nil }
-        let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: transcript)
-        return choice.provider == .local ? nil : choice.provider
     }
 
     private func noteVocabulary(_ terms: [String], workspace: WorkspaceContext) {
@@ -776,14 +767,12 @@ final class DictationController {
 
     /// What a screenshot prompt inserts and records in history.
     static func compiledFix(_ fix: FixPreview) -> CompiledPrompt {
-        let provider = fix.choice?.provider
-        return CompiledPrompt(
+        CompiledPrompt(
             text: fix.text,
             level: fix.result.level,
             usedRawFallback: fix.result.usedRawFallback,
-            requestJSON: fix.result.requestJSON,
-            sentTo: provider == .local ? nil : provider
-        )
+            requestJSON: fix.result.requestJSON
+        ).routed(by: fix.choice)
     }
 
     private func showFix(_ fix: FixPreview, destination: Destination) {
@@ -982,25 +971,18 @@ final class DictationController {
         return (compiled, decision.level)
     }
 
-    /// The preview for a dictation, with the line that says where the words went. Worked out
-    /// with the same routing rule that sent them, from the level that was attempted: a
-    /// guardrail fallback still sent the words, even though the raw transcript is shown.
-    private func dictationPreview(
+    /// The preview for a dictation, with the line that says where the words went. Read from the
+    /// prompt, never from Settings, which may have changed since: a guardrail fallback still
+    /// sent the words, even though the raw transcript is shown.
+    static func dictationPreview(
         _ compiled: CompiledPrompt,
         destination: Destination,
-        attempted: EditLevel,
-        transcript: String
+        attempted: EditLevel
     ) -> PreviewHUD {
-        let source: String
+        let source = HUDCopy.source(for: compiled.sentTo, escalated: compiled.escalated)
         var notes: [String] = []
-        if attempted == .verbatim {
-            source = HUDCopy.source(for: nil)
-        } else {
-            let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: attempted, transcript: transcript)
-            source = HUDCopy.source(for: choice.provider, escalated: choice.escalated)
-            if let note = HUDCopy.technicalNote(attempted: attempted, provider: choice.provider, level: compiled.level, usedRawFallback: compiled.usedRawFallback) {
-                notes.append(note)
-            }
+        if let note = HUDCopy.technicalNote(attempted: attempted, provider: compiled.sentTo ?? .local, level: compiled.level, usedRawFallback: compiled.usedRawFallback) {
+            notes.append(note)
         }
         if compiled.usedRawFallback {
             notes.append(HUDCopy.rawFallback)
@@ -1028,7 +1010,9 @@ final class DictationController {
         // that the speaker did not say.
         let terms = vocabulary.terms(for: workspace)
         noteVocabulary(terms, workspace: workspace)
-        return try await compiler.compile(
+        // Decided before sending: Settings can change while the rewrite runs.
+        let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: level, transcript: transcript)
+        let compiled = try await compiler.compile(
             CompileRequest(
                 transcript: transcript,
                 level: level,
@@ -1045,6 +1029,7 @@ final class DictationController {
                 }
             }
         }
+        return compiled.routed(by: choice)
     }
 
     private func insert(
@@ -1191,7 +1176,7 @@ final class DictationController {
             updated.requestedLevel = level
             self.pending = updated
             startPreviewTimeout()
-            showPreview(dictationPreview(cached, destination: pending.destination, attempted: level, transcript: source))
+            showPreview(Self.dictationPreview(cached, destination: pending.destination, attempted: level))
             return
         }
         // Keep the current text up, dimmed, rather than blanking it for the 6 to 10 seconds a
@@ -1207,7 +1192,7 @@ final class DictationController {
         activeWork = Task { [weak self] in
             guard let self else { return }
             do {
-                var compiled: CompiledPrompt
+                let compiled: CompiledPrompt
                 if level == .verbatim {
                     compiled = CompiledPrompt(text: source, level: .verbatim)
                 } else {
@@ -1218,7 +1203,6 @@ final class DictationController {
                         workspace: self.capturedContext.workspace
                     )
                 }
-                compiled.sentTo = Self.sentTo(attempted: level, transcript: source)
                 var updated = pending
                 updated.compiled = compiled
                 updated.requestedLevel = level
@@ -1227,11 +1211,10 @@ final class DictationController {
                 // The preview is being used, so give it a fresh 90 s. Otherwise a few level
                 // changes run the original deadline out mid-decision and the prompt vanishes.
                 self.startPreviewTimeout()
-                self.showPreview(self.dictationPreview(
+                self.showPreview(Self.dictationPreview(
                     compiled,
                     destination: pending.destination,
-                    attempted: level,
-                    transcript: source
+                    attempted: level
                 ))
             } catch where Self.isCancellation(error) {
                 // Superseded by another key press.

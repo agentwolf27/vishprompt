@@ -44,6 +44,17 @@ struct CompiledPrompt: Sendable, Equatable {
     var requestJSON: String?
     /// Where the request went. Nil when nothing left the Mac.
     var sentTo: ProviderChoice?
+    /// True when a self-correction sent it to a model that quick cleanup would not have used.
+    var escalated: Bool = false
+
+    /// Notes where the words were sent. `choice` is the one made before sending, so changing
+    /// Settings during or after a rewrite cannot change the answer. Nil means nothing was sent.
+    func routed(by choice: RoutingGenerator.Choice?) -> CompiledPrompt {
+        var routed = self
+        routed.sentTo = choice?.provider == .local ? nil : choice?.provider
+        routed.escalated = routed.sentTo != nil && choice?.escalated == true
+        return routed
+    }
 }
 
 /// Turns a transcript into the text that will be inserted.
