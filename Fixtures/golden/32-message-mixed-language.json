@@ -1,0 +1,9 @@
+{
+  "id": "message-mixed-language",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "ciao I'll be there in like ten minutes um can you order me a cappuccino",
+  "expected": "ciao, I'll be there in like ten minutes. can you order me a cappuccino?",
+  "mustContain": ["ciao"],
+  "notes": "A foreign greeting is not translated, and 'like' meaning 'about' is not a filler."
+}

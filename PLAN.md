@@ -25,7 +25,8 @@ Tick one only when its VERIFY passes, not when someone says it is done.
 - [x] Second audit sweep: overlay retain cycle, timer run-loop modes, tap port, preview lifetime — `grep -q "HUDHost(box:" VishPrompt/Core/Pipeline/DictationController.swift`
 - [x] The streaming model is released when idle, so its 580 MB comes back — `grep -q idleLifetime VishPrompt/Core/STT/StreamingTranscriber.swift`
 - [x] The speech model costs under 300 MB of our own heap, not 1.2 GB — `make verify-memory`
-- [ ] The 40-item golden set exercised end to end (plan.html's phase-2 bar; 8 fixtures today) — `test "$(find Fixtures/golden -name '*.json' | wc -l)" -ge 40`
+- [ ] The 40-item golden set exercised end to end (plan.html's phase-2 bar; the 40 fixtures exist since 2026-12-23, but nothing runs them through a rewrite model yet, which spends Claude usage. The check used to count files, which would pass without that run) — no command yet: it needs a runner and Vish's go-ahead to spend the usage
+- [ ] The golden set holds 40 cases, each well formed and passing the guardrails — `make test-class C=GoldenSetTests`
 
 - [x] PR 1: `make test` and every `verify-*` can fail — `make verify-test-can-fail`
 - [x] PR 1: `test-class` fails on a missing class or a skip — `make verify-test-class-can-fail`

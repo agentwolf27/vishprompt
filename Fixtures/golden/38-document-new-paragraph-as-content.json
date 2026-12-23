@@ -1,0 +1,9 @@
+{
+  "id": "document-new-paragraph-as-content",
+  "destination": "document",
+  "level": "LIGHT",
+  "transcript": "every new paragraph should start with the main idea",
+  "expected": "Every new paragraph should start with the main idea.",
+  "mustContain": ["new paragraph"],
+  "notes": "The layout phrase used as ordinary words, so it must not become a line break."
+}

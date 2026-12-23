@@ -1,0 +1,9 @@
+{
+  "id": "agent-except-these",
+  "destination": "claude_code",
+  "level": "LIGHT",
+  "transcript": "delete all the old log files except um except the ones from this week",
+  "expected": "Delete all the old log files except the ones from this week.",
+  "mustContain": ["except", "this week"],
+  "notes": "The exception is a stuttered word: dropping it would delete the files to keep."
+}

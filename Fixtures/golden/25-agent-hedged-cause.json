@@ -1,0 +1,9 @@
+{
+  "id": "agent-hedged-cause",
+  "destination": "cursor",
+  "level": "FULL",
+  "transcript": "the totals on the invoice are off by a cent sometimes, it might be a rounding thing, I could be wrong, maybe it's the tax, have a look and tell me which one it is before you change it",
+  "expected": "The totals on the invoice are sometimes off by a cent. It might be rounding, or maybe the tax, but I could be wrong. Have a look and tell me which one it is before you change it.",
+  "mustContain": ["rounding", "tax", "before you change it"],
+  "notes": "Two hedged causes stay hedged; neither is promoted to a fact."
+}

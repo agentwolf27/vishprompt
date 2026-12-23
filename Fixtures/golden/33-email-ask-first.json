@@ -1,0 +1,9 @@
+{
+  "id": "email-ask-first",
+  "destination": "email",
+  "level": "MEDIUM",
+  "transcript": "hi priya so um I've been going through the contract and it mostly looks good, the only thing is the notice period says ninety days and we'd agreed thirty, could you get that changed before we sign, thanks sam",
+  "expected": "Hi Priya,\n\nCould you get the notice period changed before we sign? The contract says 90 days and we'd agreed 30. I've been going through it, and otherwise it mostly looks good.\n\nThanks,\nSam",
+  "mustContain": ["notice period", "looks good"],
+  "notes": "The ask moves to the first sentence. Greeting and sign-off were spoken, so they stay."
+}

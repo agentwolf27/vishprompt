@@ -10,7 +10,7 @@ final class GoldenSetTests: XCTestCase {
 
     func testFixturesDecodeAndAreWellFormed() throws {
         let cases = try GoldenCase.loadAll(from: goldenDirectory())
-        XCTAssertGreaterThanOrEqual(cases.count, 5, "the golden set seeds with the plan's examples")
+        XCTAssertGreaterThanOrEqual(cases.count, 40, "the plan asks for forty cases")
 
         let ids = cases.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count, "ids are unique")

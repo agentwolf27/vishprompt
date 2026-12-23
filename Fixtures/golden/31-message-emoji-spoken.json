@@ -1,0 +1,9 @@
+{
+  "id": "message-emoji-spoken",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "congrats on the new job exclamation mark exclamation mark so happy for you",
+  "expected": "congrats on the new job!! so happy for you",
+  "mustContain": ["!!"],
+  "notes": "Spoken punctuation used as a command, twice on purpose."
+}

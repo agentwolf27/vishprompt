@@ -1,0 +1,9 @@
+{
+  "id": "message-actually-is-content",
+  "destination": "message",
+  "level": "LIGHT",
+  "transcript": "I actually really liked the first version more",
+  "expected": "I actually really liked the first version more",
+  "mustContain": ["actually really liked"],
+  "notes": "'Actually' carries meaning here and is not a correction. Clean input comes back unchanged."
+}

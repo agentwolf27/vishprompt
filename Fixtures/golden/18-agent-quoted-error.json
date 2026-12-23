@@ -1,0 +1,9 @@
+{
+  "id": "agent-quoted-error",
+  "destination": "cursor",
+  "level": "FULL",
+  "transcript": "when I open the app on my phone I just get a white screen and the console says quote cannot read properties of undefined end quote, it started after yesterday's deploy, can you find out why, don't fix it yet",
+  "expected": "Find out why the app shows only a white screen on my phone. The console says \"cannot read properties of undefined\". It started after yesterday's deploy. Don't fix it yet.",
+  "mustContain": ["\"cannot read properties of undefined\"", "Don't fix it yet"],
+  "notes": "A spoken quotation keeps its exact words, and an investigate-only request stays one."
+}

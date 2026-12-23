@@ -1,0 +1,9 @@
+{
+  "id": "email-no-signoff",
+  "destination": "email",
+  "level": "LIGHT",
+  "transcript": "just confirming tuesday at ten works for me",
+  "expected": "Just confirming Tuesday at ten works for me.",
+  "mustContain": ["Tuesday"],
+  "notes": "No greeting or sign-off was spoken, so none appears."
+}

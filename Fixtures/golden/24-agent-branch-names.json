@@ -1,0 +1,9 @@
+{
+  "id": "agent-branch-names",
+  "destination": "claude_code",
+  "level": "FULL",
+  "transcript": "rebase feature slash export dash csv onto dev and uh if there's a conflict in the change log keep both sides, then run the tests, and don't push it I wanna look at it first",
+  "expected": "Rebase feature/export-csv onto dev. If there's a conflict in the changelog, keep both sides. Then run the tests. Don't push it, I want to look at it first.",
+  "mustContain": ["feature/export-csv", "push it"],
+  "notes": "A branch name spoken with slash and dash, plus a stop condition."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "chat-two-questions",
+  "destination": "chat",
+  "level": "MEDIUM",
+  "transcript": "so is it better to like store the dates as utc and convert them when you show them or um store the local time, and what happens with daylight savings if you do it the second way",
+  "expected": "Is it better to store dates as UTC and convert them for display, or to store the local time? And what happens with daylight saving time if you do it the second way?",
+  "mustContain": ["UTC"],
+  "notes": "Two linked questions, neither answered. The back-reference still points at the right option."
+}
