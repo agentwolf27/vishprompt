@@ -244,4 +244,46 @@ final class ClaudeCLIGeneratorTests: XCTestCase {
                                  "claude should be discoverable at a standard location")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: path))
     }
+
+    // MARK: Install locations, in a home folder made for the test
+
+    /// A temporary home with the given commands in it. `mode` decides whether each can be run.
+    private func home(with paths: [String], mode: Int = 0o755) throws -> URL {
+        let home = FileManager.default.temporaryDirectory.appending(path: "vishprompt-home-\(UUID().uuidString)")
+        for path in paths {
+            let file = home.appending(path: path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: Data("#!/bin/sh".utf8), attributes: [.posixPermissions: mode]))
+        }
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        return home
+    }
+
+    /// Claude Code's own installer links the command into ~/.local/bin.
+    func testFindsTheCommandWhereClaudeCodesInstallerPutsIt() throws {
+        let home = try home(with: [".local/share/claude/versions/2.0.0"])
+        let link = home.appending(path: ".local/bin/claude")
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: home.appending(path: ".local/share/claude/versions/2.0.0"))
+        XCTAssertEqual(ClaudeCLIGenerator.findExecutable(home: home, systemPaths: []), link.path)
+    }
+
+    func testTheInstallersCopyBeatsOlderPerUserOnes() throws {
+        let old = [".claude/local/claude", ".nvm/versions/node/v22.16.0/bin/claude"]
+        let home = try home(with: old + [".local/bin/claude"])
+        XCTAssertEqual(ClaudeCLIGenerator.findExecutable(home: home, systemPaths: []), home.appending(path: ".local/bin/claude").path)
+        for path in old {
+            let only = try self.home(with: [path])
+            XCTAssertEqual(ClaudeCLIGenerator.findExecutable(home: only, systemPaths: []), only.appending(path: path).path)
+        }
+    }
+
+    func testAnUninstalledOrUnrunnableCommandIsNotFound() throws {
+        XCTAssertNil(ClaudeCLIGenerator.findExecutable(home: try home(with: []), systemPaths: []), "nothing installed")
+        XCTAssertNil(ClaudeCLIGenerator.findExecutable(home: try home(with: [".local/bin/claude"], mode: 0o644), systemPaths: []), "not runnable")
+        // An update that removed the version the link points at.
+        let home = try home(with: [".local/bin/other"])
+        try FileManager.default.createSymbolicLink(atPath: home.appending(path: ".local/bin/claude").path, withDestinationPath: "/nonexistent/claude")
+        XCTAssertNil(ClaudeCLIGenerator.findExecutable(home: home, systemPaths: []), "a link to nothing")
+    }
 }

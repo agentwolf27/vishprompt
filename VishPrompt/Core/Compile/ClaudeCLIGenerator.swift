@@ -41,14 +41,15 @@ struct ClaudeCLIGenerator: TextGenerating {
 
     /// Looks for `claude` on the usual paths. A GUI app does not inherit the shell's PATH,
     /// so the standard install locations have to be checked explicitly.
-    static func findExecutable() -> String? {
-        var candidates = [
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude",
-        ]
-        // nvm and other version managers install per-version, so search the user's node dirs.
-        let home = FileManager.default.homeDirectoryForCurrentUser
+    static func findExecutable(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        systemPaths: [String] = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+    ) -> String? {
+        var candidates = systemPaths
+        // Where Claude Code's own installer puts it, ahead of the older per-user locations.
+        candidates.append(home.appending(path: ".local/bin/claude").path)
         candidates.append(home.appending(path: ".claude/local/claude").path)
+        // nvm and other version managers install per-version, so search the user's node dirs.
         let nvm = home.appending(path: ".nvm/versions/node")
         if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvm.path) {
             for version in versions.sorted().reversed() {
