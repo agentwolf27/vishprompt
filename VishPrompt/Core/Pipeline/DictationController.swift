@@ -439,7 +439,7 @@ final class DictationController {
         dismissTask?.cancel()
         // Starting a new dictation abandons the previous one. Without this the old one runs
         // to completion and inserts its text while this one is still recording.
-        activeWork?.cancel()
+        stopRewrite()
         activeWork = nil
         clearPending()
         trace = Trace()
@@ -1348,8 +1348,12 @@ final class DictationController {
     /// `GenerationError.cancelled`, which `Compiler` and `ClaudeCLIGenerator` throw in its place.
     /// Treating the second as a real failure is what let an abandoned dictation clear the
     /// overlay belonging to the dictation that replaced it, and dismiss it 2.5 s later.
-    static func isCancellation(_ error: any Error) -> Bool {
-        if error is CancellationError { return true }
+    ///
+    /// Whatever a cancelled task throws is a cancellation too: a request cut off by Esc or Return
+    /// can end in any network error, and none of them is news to the user.
+    static func isCancellation(_ error: any Error, taskIsCancelled: Bool = Task.isCancelled) -> Bool {
+        if taskIsCancelled || error is CancellationError { return true }
+        if (error as? URLError)?.code == .cancelled { return true }
         if case GenerationError.cancelled = error { return true }
         return false
     }
