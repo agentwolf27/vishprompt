@@ -105,10 +105,12 @@ final class DictationController {
     @ObservationIgnored private var isScreenshotFix = false
 
     /// A screenshot prompt waiting in the preview. Tab drops or restores the screenshot text.
-    private struct FixPreview {
+    struct FixPreview {
         var result: ScreenshotPromptResult
         var showingWithout: Bool
         var heard: String
+        /// What was heard without a spoken level phrase: the words that were sent, if any.
+        var asked: String
         /// The level the words were sent at, which a rejected rewrite does not end up with.
         var attempted: EditLevel
 
@@ -751,16 +753,11 @@ final class DictationController {
         }
         trace.mark(.compileDone)
 
-        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level)
+        let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, asked: decision.transcript, attempted: decision.level)
         previewSignals = PreviewSignals()
         pending = Pending(
             transcript: transcript,
-            compiled: CompiledPrompt(
-                text: fix.text,
-                level: result.level,
-                requestJSON: result.requestJSON,
-                sentTo: result.requestJSON == nil ? nil : Self.sentTo(attempted: decision.level, transcript: decision.transcript)
-            ),
+            compiled: Self.compiledFix(fix, policy: ProviderSettings.live()),
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
             fix: fix
@@ -771,10 +768,27 @@ final class DictationController {
         showFix(fix, destination: destination)
     }
 
+    /// Which provider a screenshot prompt's words went to. Nil when no rewrite was asked for.
+    /// Decided from what was attempted: a raw fallback keeps no request, but its words were sent.
+    static func fixChoice(_ fix: FixPreview, policy: ProviderPolicy) -> RoutingGenerator.Choice? {
+        guard fix.attempted != .verbatim, !fix.asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return RoutingGenerator.choice(policy: policy, level: fix.attempted, transcript: fix.asked)
+    }
+
+    /// What a screenshot prompt inserts and records in history.
+    static func compiledFix(_ fix: FixPreview, policy: ProviderPolicy) -> CompiledPrompt {
+        let provider = fixChoice(fix, policy: policy)?.provider
+        return CompiledPrompt(
+            text: fix.text,
+            level: fix.result.level,
+            usedRawFallback: fix.result.usedRawFallback,
+            requestJSON: fix.result.requestJSON,
+            sentTo: provider == .local ? nil : provider
+        )
+    }
+
     private func showFix(_ fix: FixPreview, destination: Destination) {
-        let choice = fix.result.requestJSON == nil
-            ? nil
-            : RoutingGenerator.choice(policy: ProviderSettings.live(), level: fix.attempted, transcript: fix.heard)
+        let choice = Self.fixChoice(fix, policy: ProviderSettings.live())
         let notes = HUDCopy.fixNotes(fix.result, showingWithout: fix.showingWithout, attempted: fix.attempted, provider: choice?.provider)
         var source = HUDCopy.source(for: nil)
         if let choice {
