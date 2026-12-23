@@ -206,6 +206,28 @@ final class WhereTheWordsWentTests: XCTestCase {
         XCTAssertNotNil(sends.last, "a cancelled rewrite was still sent")
     }
 
+    /// URLSession answers a cancelled task with its own error, not `CancellationError`. Taking it
+    /// for a failure would copy the raw words over the clipboard while Return is pasting.
+    func testACancelledNetworkRequestIsNotAFailure() async throws {
+        struct CutOff: TextGenerating {
+            func generate(_: GenerationRequest, onDelta: @escaping @Sendable (String) -> Void) async throws -> String {
+                throw URLError(.cancelled)
+            }
+        }
+        let fake = compiler(FakeSettings(.default), claude: CutOff())
+        let sends = SendLog()
+        do {
+            _ = try await rewrite(said, at: .medium, with: fake, in: sends)
+            XCTFail("expected a cancellation")
+        } catch { XCTAssertEqual(error as? GenerationError, .cancelled) }
+        XCTAssertNotNil(sends.last, "it was sent before it was cut off")
+
+        XCTAssertTrue(DictationController.isCancellation(URLError(.cancelled)))
+        XCTAssertFalse(DictationController.isCancellation(URLError(.timedOut)), "a real failure is still reported")
+        XCTAssertFalse(DictationController.isCancellation(GenerationError.http(status: 529, message: "overloaded")))
+        XCTAssertTrue(DictationController.isCancellation(URLError(.networkConnectionLost), taskIsCancelled: true))
+    }
+
     /// Return or Esc before the request left: the row says it stayed, so it must then stay.
     func testNothingIsSentOnceTheRowIsWritten() async throws {
         let claude = RecordingGenerator { [rewritten] _ in rewritten }

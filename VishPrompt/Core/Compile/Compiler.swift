@@ -82,6 +82,9 @@ struct Compiler: PromptCompiling {
                 }
             } catch is CancellationError {
                 throw GenerationError.cancelled
+            } catch let error as URLError where error.code == .cancelled {
+                // How URLSession reports that its task was cancelled.
+                throw GenerationError.cancelled
             }
 
             let verdict = guardrails.check(
