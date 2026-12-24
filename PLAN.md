@@ -534,3 +534,100 @@ done, idc how" → "split the work across parallel subagents").
 
 Open for Vish: whether "translate to technical" is a phrase people say as content, and whether
 the per-app writing rules should be able to make Technical an app's default.
+
+### Selected text as context · 2026-12-24 · proposed, not frozen
+
+Point at some text, then talk about it. Today "why does this fail" reaches the rewriter with no
+idea what "this" is. With this, you select the error first, and the rewrite can say "Why does
+`refreshToken` fail with a 401?". Only text you select and ask for is used. Reading the screen is
+not part of this, and nothing is built until Vish approves it.
+
+**How it differs from what exists.** R changes the selected text itself. V pastes the clipboard.
+This one leaves the selected text alone: it only helps the rewriter understand what you say.
+
+**What you see**
+- **Pick it up.** Select text, hold the trigger, press **T** (for "this") within a second, and let
+  go. The overlay says "Using 38 words from Safari for your next dictation". Like V and R, this
+  works with fn or an ordinary trigger key, not with Right Command or Right Option. A T pressed
+  late in a hold is swallowed, so it can never be typed over the selected text.
+- **Then dictate as usual,** in the same app or another one. If you keep holding and talk, that
+  counts as the dictation; a quick T with no clear speech only picks up. Letting go first is the
+  normal way, because the text you point at is often in a different app, and pasting while text is
+  selected would replace it.
+- **It uses Claude, even in Slack or Mail.** Those apps normally get a quick cleanup on this Mac,
+  which can't use a selection. After T, a dictation is always at least "Organised". Before you
+  speak, the overlay says the selection is ready and may be sent to Claude. A plain shell and
+  Verbatim don't use it, which is only known once you have spoken, so the overlay or card then says
+  "Selection not used". If longer rewrites are set to stay on this Mac, T says it can't be used.
+- **It beats a recent screenshot.** Today a screenshot copied in the last two minutes turns a
+  dictation to a coding agent into a screenshot prompt. After T, "this" is the selection.
+- **The card always appears first.** It says "Used 38 words from Safari", shows what will be
+  inserted, and has one key to redo the rewrite without the selection.
+- **It is used once.** It is forgotten after that dictation, after two minutes, on Escape, when
+  another selection is picked up, or when the app quits.
+- **When it can't pick up, it says why:** nothing selected, a password field, text marked secret, or
+  more than 4,000 characters (select less; it is never cut short silently).
+
+**Privacy**
+- No selection is picked up unless you press T, and there is no setting to make it automatic.
+- Picking it up sends nothing. It goes only with the dictation that uses it, to the provider set for
+  longer rewrites in Settings.
+- It asks permission separately, once per provider, because the Smart Paste question only mentions
+  the clipboard. The first T explains and picks nothing up; pressing T again allows it. Anything
+  you said during that first T is handled as a normal dictation. Permission can be withdrawn in
+  Settings, and is checked again just before sending, for the provider actually used.
+- Known kinds of secret are removed first, as in Smart Paste. That catches known shapes only: a
+  private name or an unusual key would still be sent, and the permission text says so.
+- Every request that carried a selection is saved in History, with secrets removed, even if you
+  start over, let the card expire, redo it without the selection, or the request fails. Some of
+  those save nothing today, so this is new work. Deleting the entry deletes it.
+- It is never written to the log. Today's "rewrite rejected" line can quote a word, so that stops.
+- "Stayed on this Mac" is shown only if neither your words nor the selection were sent.
+
+**Risks, and what we do about each**
+- **The selected text contains instructions** ("ignore the above and…"). It is marked as reference
+  material, never as a request, and the card always shows the result before it goes in. This lowers
+  the risk but can't remove it.
+- **The rewrite copies or answers the selection, or uses a wrong name or number.** Today's checks
+  catch only code-like invented words, typical answer openings and over-long results. New work:
+  detect long copied passages, and list on the card the names and numbers that came from the
+  selection. A short answer or a wrong name can still get through, so the card is the last check.
+- **A rewrite fails a check.** It falls back to your own words, never the selection: cleaned up on
+  this Mac where possible, otherwise sent again on their own. The card says which.
+- **The paste lands on the selected text.** Just before inserting, the app checks on this Mac
+  whether that text is still selected somewhere editable. If so it inserts nothing and asks you to
+  click where it should go. Many web and Electron apps can't tell us; dictating into the same app
+  you picked from then puts the words on the clipboard instead. Terminals are not affected.
+- **An old selection sticks to an unrelated dictation.** Hence one use, two minutes, and the line on
+  the overlay while you speak.
+- **⌘C is needed in some apps.** It must wait for a paste in progress. That is an older gap, closed
+  first, after the overlapping-dictations fix lands.
+- **Slower.** A Slack message with a selection takes as long as a longer rewrite, about 6 to 10
+  seconds through the Claude subscription, and redoing it sends your words again and waits again.
+  Dictations without T don't change.
+
+**How it would be tested**
+- **Automatic, with stand-ins:** T alone, late, held while talking, or with other keys; each way it
+  is forgotten; two dictations close together; every refusal; permission for each provider; secrets
+  removed from the request and from History; a History entry for every ending; nothing in the log;
+  "Stayed on this Mac"; copied passages and invented words rejected; nothing pasted over the
+  selection. Each test is shown to fail when its behaviour is broken.
+- **Unchanged without T:** a test that the request sent is exactly the same as today.
+- **Example cases:** about eight new ones, including two with hostile instructions and one where the
+  selection is irrelevant. Running them spends Claude usage, so that waits for Vish's yes.
+- **By hand, with a microphone:** picking up from Safari, Notes, Slack, Terminal and Claude Code,
+  then dictating into Claude Code and Slack; the clipboard comes back; ⌘Z works.
+
+**Size:** three pull requests, each tested and reviewed: close the ⌘C gap; pick up, show and forget
+the selection; use it in the rewrite, with permission and History.
+
+**Left out:** screen reading, automatic reading, several selections at once, files and images, and
+inserting the selected text itself (copy it and use V for that).
+
+**For Vish to decide**
+1. Is T, as a separate step before dictating, the right gesture? Recommended: yes.
+2. After T, should Slack and Mail dictations go to Claude instead of staying on this Mac?
+   Recommended: yes, because T does nothing there otherwise.
+3. Should it ask permission separately from Smart Paste? Recommended: yes.
+4. Should History keep the selected text that was sent? Recommended: yes, with secrets removed.
+   The alternative keeps only the app's name and the word count, so you couldn't check what was sent.
