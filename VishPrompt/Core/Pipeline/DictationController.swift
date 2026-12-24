@@ -580,6 +580,7 @@ final class DictationController {
         // The last fraction of a second has been spoken but not yet delivered by the tap,
         // so stopping on the key-up alone truncates the final word.
         let turn = current
+        if inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
         postRoll = Task { [weak self] in
             guard let self else { return }
             let samples = await capture.stopAfterPostRoll()
@@ -1258,9 +1259,10 @@ final class DictationController {
         } catch let error as InsertionError {
             if case .secureInputActive = error {
                 // The words are on the clipboard, and the overlay says so unless another
-                // dictation has it. Only then are they saved: beside a password field they may
-                // be private, so nothing more is kept than it takes not to lose them.
-                if !isCurrent(turn) {
+                // dictation has it. Only then are they saved, and only if they were accepted:
+                // beside a password field they may be private, so nothing more is kept than it
+                // takes not to lose them.
+                if !isCurrent(turn), accepted {
                     record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
                 }
                 throw error
