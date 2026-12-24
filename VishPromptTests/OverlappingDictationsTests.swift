@@ -25,6 +25,8 @@ final class OverlappingDictationsTests: XCTestCase {
     /// How often a paste has looked at the held keys: above zero, one is waiting for them.
     private var heldReads = 0
     private var secureInput = false
+    /// Runs once, the next time the app asks whether a password field has the keyboard.
+    private var onNextSecureCheck: (() -> Void)?
 
     private let clip = "what the user had copied"
 
@@ -45,6 +47,7 @@ final class OverlappingDictationsTests: XCTestCase {
         held = []
         heldReads = 0
         secureInput = false
+        onNextSecureCheck = nil
         build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3))
     }
 
@@ -66,7 +69,13 @@ final class OverlappingDictationsTests: XCTestCase {
                 pasteboard: pasteboard,
                 poster: poster,
                 isTrusted: { true },
-                isSecureInput: { [weak self] in self?.secureInput ?? false },
+                isSecureInput: { [weak self] in
+                    guard let self else { return false }
+                    let hook = onNextSecureCheck
+                    onNextSecureCheck = nil
+                    hook?()
+                    return secureInput
+                },
                 modifiersHeld: { [weak self] in
                     self?.heldReads += 1
                     return self?.held ?? []
@@ -529,6 +538,38 @@ final class OverlappingDictationsTests: XCTestCase {
         compiler.release("The first thing.")
         await settle(0.3)
         XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+    }
+
+    /// The same, when the next key-down comes before the last fraction of a second has arrived.
+    func testLastWordsBesideAPasswordFieldThatWentAwayAreNotSaved() async throws {
+        secureInput = true
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.finishCapture(modifiers: .shift)
+        secureInput = false
+        keyDown("Second")
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+    }
+
+    func testAPasteRefusedByAPasswordFieldAsTheNextOneStartsIsNotSaved() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        var startedSecond = false
+        onNextSecureCheck = { [weak self] in
+            startedSecond = true
+            self?.keyDown("Second")
+        }
+        speech.release("the old words")
+        try await until("the second has started") { startedSecond }
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words nobody accepted beside a password field were saved")
+        XCTAssertEqual(poster.pasted, [])
     }
 
     func testACardLeftBesideAPasswordFieldIsNotSaved() async throws {
