@@ -24,10 +24,15 @@ final class SelectionReaderTests: XCTestCase {
         let pasteboard: NSPasteboard
         let copies: String?
         var concealed = false
+        /// How long the app takes to answer the ⌘C.
+        var delay: Duration?
+        var onAnswer: (() -> Void)?
         var chords: [(CGKeyCode, CGEventFlags)] = []
         init(pasteboard: NSPasteboard, copies: String?) { self.pasteboard = pasteboard; self.copies = copies }
         func postChord(key: CGKeyCode, flags: CGEventFlags) async throws {
             chords.append((key, flags))
+            if let delay { try await Task.sleep(for: delay) }
+            onAnswer?()
             guard let copies else { return }
             pasteboard.clearContents()
             if concealed {

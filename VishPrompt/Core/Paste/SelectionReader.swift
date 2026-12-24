@@ -36,8 +36,15 @@ struct SelectionReader {
     var accessibilitySelection: () -> String? = { SelectionReader.focusedSelectedText() }
     /// How long to wait for the ⌘C to land before deciding nothing was selected.
     var copyTimeout: Duration = .milliseconds(250)
+    /// Shared with everything else that borrows the clipboard.
+    var turns: ClipboardTurns = .shared
 
+    /// Waits for a paste in progress: it may be replacing the selection, and it has the clipboard.
     func read() async -> SelectionContent {
+        await turns.take { await readNow() }
+    }
+
+    private func readNow() async -> SelectionContent {
         if isSecureInput() { return .secure }
         if let selected = accessibilitySelection(), !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .text(selected)

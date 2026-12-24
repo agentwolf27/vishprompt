@@ -20,6 +20,8 @@ enum InsertionError: Error, LocalizedError {
     case secureInputActive
     case accessibilityRefused
     case eventCreationFailed
+    /// Another app came to the front while the paste waited its turn.
+    case appChanged
 
     var errorDescription: String? {
         switch self {
@@ -31,6 +33,8 @@ enum InsertionError: Error, LocalizedError {
             "That app wouldn't accept the text"
         case .eventCreationFailed:
             "macOS wouldn't let VishPrompt send the paste keystroke"
+        case .appChanged:
+            "Another app came to the front first"
         }
     }
 }
@@ -51,8 +55,9 @@ final class Inserter {
     private let isTrusted: () -> Bool
     private let isSecureInput: () -> Bool
     private let modifiersHeld: () -> CGEventFlags
-    /// The latest insert, until the user's clipboard is back.
-    private var latest: Task<Void, any Error>?
+    private let frontApp: () -> pid_t?
+    /// Shared with everything else that borrows the clipboard.
+    let turns: ClipboardTurns
     /// Marks our own pasteboard entry so we never restore over someone else's copy.
     private static let sessionType = NSPasteboard.PasteboardType("com.vish.visprflow.session")
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
@@ -66,8 +71,12 @@ final class Inserter {
         poster: any KeyEventPosting = SystemKeyPoster(),
         isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
         isSecureInput: @escaping () -> Bool = { SecureInput.isActive },
-        modifiersHeld: @escaping () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) }
+        modifiersHeld: @escaping () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) },
+        frontApp: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        turns: ClipboardTurns = .shared
     ) {
+        self.frontApp = frontApp
+        self.turns = turns
         self.modifiersHeld = modifiersHeld
         self.policy = policy
         self.pasteboard = pasteboard
@@ -78,10 +87,7 @@ final class Inserter {
 
     /// Inserts `text`, choosing the mechanism the target app tolerates.
     ///
-    /// One at a time: a paste borrows the clipboard for a moment, and a second one starting then
-    /// would take the first one's words for the user's own copy. And once begun it finishes,
-    /// even if the caller is cancelled: giving the clipboard back early makes a slow app paste
-    /// the user's old copy instead.
+    /// It waits its turn for the clipboard, and once begun it finishes: see `ClipboardTurns`.
     ///
     /// `confirm` is asked just before anything is changed; what it throws is thrown here, with
     /// the clipboard untouched. `onPosted` is called the moment the paste keystroke is sent,
@@ -92,19 +98,24 @@ final class Inserter {
         confirm: @escaping @MainActor () throws -> Void = {},
         onPosted: @escaping @MainActor () -> Void = {}
     ) async throws {
-        let previous = latest
-        let work = Task {
-            _ = await previous?.result
-            try confirm()
-            try await perform(text, strategy: strategy, confirm: confirm, onPosted: onPosted)
+        let outcome: Result<Void, any Error> = await turns.take {
+            do {
+                try confirm()
+                try await self.perform(text, strategy: strategy, confirm: confirm, onPosted: onPosted)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
         }
-        latest = work
-        try await work.value
+        try outcome.get()
     }
 
-    /// Returns once no insert is borrowing the clipboard.
-    func clipboardSettled() async {
-        _ = await latest?.result
+    /// Pastes `text` into the app `pid`, and nowhere else. The paste may wait for another one, and
+    /// the user is free to switch apps meanwhile: then it throws `appChanged` and changes nothing.
+    func paste(_ text: String, into pid: pid_t?) async throws {
+        try await insert(text, strategy: .paste, confirm: { [frontApp] in
+            guard frontApp() == pid else { throw InsertionError.appChanged }
+        })
     }
 
     private func perform(

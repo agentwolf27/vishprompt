@@ -375,8 +375,7 @@ final class DictationController {
             // Read the selection now, while it is certainly still selected. Off the callback,
             // like the clipboard: an Accessibility read or a ⌘C can take a moment.
             use(selection: Task { @MainActor [inserter] in
-                await inserter.clipboardSettled()
-                return await SelectionReader().read()
+                await SelectionReader(turns: inserter.turns).read()
             })
             Log.app.info("Edit selection requested")
             prespawnForChord()
@@ -472,8 +471,7 @@ final class DictationController {
     /// What the user has on the clipboard. While the last dictation is still being pasted that is
     /// its words, for a moment, so this waits until the user's own copy is back.
     func usersClip() async -> ClipContent {
-        await inserter.clipboardSettled()
-        return readClipboard()
+        await inserter.turns.take { self.readClipboard() }
     }
 
     /// This dictation is about the clipboard.
