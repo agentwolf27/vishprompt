@@ -60,6 +60,10 @@ enum HUDCopy {
 
     static let cancelledKept = "Cancelled. It was over 30 seconds, so the transcript is kept in History and copied: press ⌘V to get it back."
 
+    static let nothingToPasteAgain = "Nothing to paste again: there is no dictation in History yet."
+
+    static let historyUnreadable = "Couldn't paste again: your last dictation couldn't be read from History."
+
     static let emptyClipboard = "Nothing to paste: your clipboard holds no text right now. Copy something, then hold fn and press V again."
 
     static func providerFailed(_ provider: ProviderChoice, reason: String) -> String {
