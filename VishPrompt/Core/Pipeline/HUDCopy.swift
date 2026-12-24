@@ -60,7 +60,7 @@ enum HUDCopy {
 
     static let cancelledKept = "Cancelled. It was over 30 seconds, so the transcript is kept in History and copied: press ⌘V to get it back."
 
-    static let nothingToPasteAgain = "Nothing to paste again: there is no dictation in History yet."
+    static let nothingToPasteAgain = "Nothing to paste again: there is no dictation in History."
 
     static let historyUnreadable = "Couldn't paste again: your last dictation couldn't be read from History."
 

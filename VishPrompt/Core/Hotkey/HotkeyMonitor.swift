@@ -115,6 +115,8 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
         tap = nil
         runLoopSource = nil
+        // No key can end a recording now. Left open, the first press after a restart would end it.
+        deliver(gesture.withLock { $0.handle(.escape) })
         Log.hotkey.info("Event tap stopped")
     }
 

@@ -234,7 +234,11 @@ final class DictationController {
 
     func stop() {
         chassisTapTrigger.setDictationRunning(false)
+        // Ends a recording as Escape does, so a long one is kept. A card can't be answered once the
+        // keyboard watch is off, so it is cancelled as Escape does too. Before `shutdown`: the
+        // recording is taken from the microphone here.
         monitor.stop()
+        if pending != nil { handlePreview(.cancel) }
         clipboardWatcher.stop()
         capture.shutdown()
         meterTimer?.invalidate()
@@ -1517,7 +1521,7 @@ final class DictationController {
             return
         }
         do {
-            try await inserter.paste(text, into: app)
+            try await inserter.paste(text, into: app, leavesCopy: { [weak self] in self?.overlayIsFree ?? false })
         } catch {
             Log.insert.error("Could not paste the last dictation: \(error.localizedDescription, privacy: .public)")
             // Copied only when the overlay can say so. During a dictation it can't, and the words
@@ -1541,6 +1545,8 @@ final class DictationController {
     /// A message that belongs to no dictation. It never replaces one's overlay, nor hides it later.
     private func sayBetweenDictations(_ message: String) {
         guard overlayIsFree else { return }
+        // Not the last dictation's app, mode or length.
+        hudContext = HUDContext(notch: NotchGeometry.pointerScreen.flatMap(NotchGeometry.layout(for:)))
         show(.failed(message: message))
         hide(after: HUDCopy.rescueDuration)
     }

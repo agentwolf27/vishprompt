@@ -1,5 +1,6 @@
 import AppKit
 import GRDB
+import Synchronization
 import XCTest
 @testable import VishPrompt
 
@@ -735,6 +736,63 @@ final class OverlappingDictationsTests: XCTestCase {
         trusted = true
         controller.handlePreview(.insert)
         try await until("the card's words are pasted") { self.poster.pasted == ["the old words"] }
+    }
+
+    /// Refusing a password field normally leaves the words on the clipboard. With a card up, nothing
+    /// could say the user's own copy had been replaced.
+    func testPasteAgainBesideAPasswordFieldLeavesTheClipboardToADictationInProgress() async throws {
+        try save("the last words")
+        try await firstIsOnItsCard()
+        let card = controller.hud
+        secureInput = true
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(controller.hud, card)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+    }
+
+    /// The capsule would otherwise name the app of the last dictation.
+    func testAFailedPasteAgainNamesNoOtherApp() async throws {
+        try save("the last words")
+        controller.use(clip: Task { .text("one two three") })
+        XCTAssertEqual(controller.hudContext.mode, .paste)
+        trusted = false
+        await controller.pasteAgain(into: 1)
+        XCTAssertNil(controller.hudContext.app)
+        XCTAssertEqual(controller.hudContext.mode, .dictate)
+    }
+
+    // MARK: Pause dictation
+
+    /// Pausing hides the card, so it has to stop waiting for an answer too.
+    func testPausingWithACardUpCancelsIt() async throws {
+        try await firstIsOnItsCard()
+        controller.stop()
+        try await until("the overlay is free") { self.controller.hud == .hidden }
+        try await until("the card is in history") { try self.rows().map(\.status) == [.cancelled] }
+        trusted = false
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(copied, ["the old words"])
+        guard case .failed = controller.hud else { return XCTFail("nothing said why: \(controller.hud)") }
+    }
+
+    /// Left recording, the first press after resuming would end a dictation nobody is making.
+    func testPausingEndsAHandsFreeRecording() {
+        let actions = Mutex<[HotkeyAction]>([])
+        let monitor = HotkeyMonitor { action in actions.withLock { $0.append(action) } }
+        monitor.reportChassisTap()
+        XCTAssertTrue(monitor.isRecording)
+        monitor.stop()
+        XCTAssertFalse(monitor.isRecording)
+        XCTAssertEqual(actions.withLock { $0.last }, .discardCapture(reason: .escape))
+    }
+
+    func testPausingWithNothingInProgressSaysNothing() {
+        let actions = Mutex<[HotkeyAction]>([])
+        HotkeyMonitor { action in actions.withLock { $0.append(action) } }.stop()
+        XCTAssertEqual(actions.withLock { $0 }, [])
+        controller.stop()
+        XCTAssertEqual(controller.hud, .hidden)
     }
 
     // MARK: One at a time, for contrast

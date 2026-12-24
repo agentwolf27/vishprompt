@@ -147,6 +147,7 @@ final class DroppedRecordingLatencyTests: XCTestCase {
                 let count = Int(droppedSeconds * AudioCapture.sampleRate)
                 let dropped = (0..<count).map { droppedPhrase[$0 % droppedPhrase.count] }
                 var with: [Double] = [], without: [Double] = [], droppedTook: [Double] = []
+                var stillRunning = 0
                 for trial in 0..<(Self.trials * 2) {
                     let overlaps = trial % 2 == 0
                     turn += 2
@@ -157,9 +158,10 @@ final class DroppedRecordingLatencyTests: XCTestCase {
                         return (text, Trace.milliseconds(ContinuousClock.now - started))
                     } : nil
                     try await streaming.begin(turn, drainingSamples: { feeder.drain() }, onPartial: { _ in })
-                    try await Task.sleep(until: started + .seconds(Double(next.count) / AudioCapture.sampleRate + AudioCapture.expectedPostRoll))
+                    // Timed from when the next one should be ready, so a late start counts too.
+                    let ready = started + .seconds(Double(next.count) / AudioCapture.sampleRate + AudioCapture.expectedPostRoll)
+                    try await Task.sleep(until: ready)
 
-                    let ready = ContinuousClock.now
                     let text = try await KeyUpPath.transcribe(turn, samples: next, streaming: streaming, transcriber: transcriber) { _ in }.text
                     let took = Trace.milliseconds(ContinuousClock.now - ready)
                     XCTAssertEqual(text, alone, "the dropped recording changed the next one's words")
@@ -169,6 +171,7 @@ final class DroppedRecordingLatencyTests: XCTestCase {
                         XCTAssertFalse(oldText.lowercased().contains("figma"))
                         with.append(took)
                         droppedTook.append(oldTook)
+                        if oldTook > Trace.milliseconds(ready - started) { stillRunning += 1 }
                     } else {
                         without.append(took)
                     }
@@ -178,7 +181,7 @@ final class DroppedRecordingLatencyTests: XCTestCase {
                     return String(format: "median %.0f ms, slowest %.0f ms", sorted[sorted.count / 2], sorted[sorted.count - 1])
                 }
                 print(String(format: "LATENCY DROPPED next %.1f s, dropped %.0f s, n=%d each:", Double(next.count) / AudioCapture.sampleRate, droppedSeconds, Self.trials),
-                      "next alone \(line(without)); next after the drop \(line(with)); the dropped one took \(line(droppedTook))")
+                      "next alone \(line(without)); next after the drop \(line(with)); the dropped one took \(line(droppedTook)), still running at key-up in \(stillRunning) of \(Self.trials)")
             }
         }
     }

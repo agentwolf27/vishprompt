@@ -116,9 +116,13 @@ final class Inserter {
 
     /// Pastes `text` into the app `pid`, and nowhere else. The paste may wait for another one, and
     /// the user is free to switch apps meanwhile: then it throws `appChanged` and changes nothing.
-    func paste(_ text: String, into pid: pid_t?) async throws {
-        try await insert(text, strategy: .paste, confirm: { [frontApp] in
+    ///
+    /// A password field refuses the paste and the words stay on the clipboard, unless `leavesCopy`
+    /// says no: then the clipboard keeps what the user had.
+    func paste(_ text: String, into pid: pid_t?, leavesCopy: (@MainActor () -> Bool)? = nil) async throws {
+        try await insert(text, strategy: .paste, confirm: { [frontApp, isTrusted, isSecureInput] in
             guard frontApp() == pid else { throw InsertionError.appChanged }
+            if let leavesCopy, !leavesCopy(), isTrusted(), isSecureInput() { throw InsertionError.secureInputActive }
         })
     }
 
