@@ -61,7 +61,6 @@ final class Inserter {
     /// Marks our own pasteboard entry so we never restore over someone else's copy.
     private static let sessionType = NSPasteboard.PasteboardType("com.vish.visprflow.session")
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     /// Everything but `policy` is injectable for tests, which use a private named pasteboard
     /// and a recording poster so they never touch the user's clipboard or keyboard.
@@ -134,17 +133,7 @@ final class Inserter {
     ) async throws {
         guard !text.isEmpty else { return }
         guard isTrusted() else { throw InsertionError.notTrusted }
-        if isSecureInput() {
-            // Left on the clipboard so the user can paste it themselves, but marked so
-            // clipboard managers do not keep it: a Smart Paste can carry a secret the user
-            // copied, and this entry would otherwise outlive the moment.
-            pasteboard.clearContents()
-            pasteboard.declareTypes([.string, Self.concealedType, Self.transientType], owner: nil)
-            pasteboard.setString(text, forType: .string)
-            pasteboard.setString("", forType: Self.concealedType)
-            pasteboard.setString("", forType: Self.transientType)
-            throw InsertionError.secureInputActive
-        }
+        try refusePasswordField(text)
 
         switch strategy {
         case .accessibility:
@@ -161,6 +150,15 @@ final class Inserter {
         case .typing:
             try type(text)
         }
+    }
+
+    /// Throws if a password field has the keyboard. The words are left on the clipboard so the user
+    /// can paste them, but marked so clipboard managers do not keep them: a Smart Paste can carry a
+    /// secret the user copied, and the entry would otherwise outlive the moment.
+    private func refusePasswordField(_ text: String) throws {
+        guard isSecureInput() else { return }
+        TextRescue.copy(text, to: pasteboard, concealed: true)
+        throw InsertionError.secureInputActive
     }
 
     // MARK: Accessibility
@@ -201,8 +199,10 @@ final class Inserter {
         onPosted: @MainActor () -> Void
     ) async throws {
         await waitForModifiersToClear()
-        // Nothing waits between here and the keystroke.
+        // Nothing waits between here and the keystroke. A password field may have taken the keyboard
+        // during the wait.
         try confirm()
+        try refusePasswordField(text)
 
         let pasteboard = self.pasteboard
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)

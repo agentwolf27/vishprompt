@@ -134,6 +134,35 @@ final class InserterTests: XCTestCase {
         XCTAssertEqual(poster.chords.count, 2)
     }
 
+    /// History's own "Paste again". The refusal leaves the words marked; a plain copy after it would
+    /// undo that.
+    func testHistoryPasteAgainOntoAPasswordFieldKeepsTheMarkedCopy() async {
+        var plain: [String] = [], marked: [String] = []
+        let secure = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                              isTrusted: { true }, isSecureInput: { true }, modifiersHeld: { [] }, frontApp: { 1 })
+        let reuse = HistoryReuse(inserter: secure) { if $1 { marked.append($0) } else { plain.append($0) } }
+        await reuse.paste("an old dictation", into: 1, named: "Safari")
+        XCTAssertEqual(plain + marked, [])
+        XCTAssertEqual(pasteboard.string(forType: .string), "an old dictation")
+        XCTAssertTrue(pasteboard.types?.contains(ClipboardReader.concealedType) ?? false)
+        XCTAssertNotNil(reuse.message)
+
+        await reuse.paste("an old dictation", into: 2, named: "Safari")
+        XCTAssertEqual(plain, [], "another app came forward, with a password field in it")
+        XCTAssertEqual(marked, ["an old dictation"])
+        XCTAssertTrue(poster.chords.isEmpty)
+    }
+
+    func testHistoryPasteAgainThatFailsElsewhereCopiesPlainly() async {
+        var plain: [String] = [], marked: [String] = []
+        let open = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                            isTrusted: { true }, isSecureInput: { false }, modifiersHeld: { [] }, frontApp: { 1 })
+        let reuse = HistoryReuse(inserter: open) { if $1 { marked.append($0) } else { plain.append($0) } }
+        await reuse.paste("an old dictation", into: 2, named: "Safari")
+        XCTAssertEqual(plain, ["an old dictation"])
+        XCTAssertEqual(marked, [])
+    }
+
     func testSecureInputLeavesAMarkedEntryAndPostsNothing() async {
         do {
             try await inserter(secure: true).insert("a secret the user copied", strategy: .paste)
