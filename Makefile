@@ -4,7 +4,7 @@ DERIVED   := build
 APP       := $(DERIVED)/Build/Products/Debug/VishPrompt.app
 XCB       := xcodebuild -project $(PROJECT) -scheme $(SCHEME) -destination 'platform=macOS' -derivedDataPath $(DERIVED)
 
-.PHONY: gen regen build test test-class verify-test-can-fail verify-test-class-can-fail verify-ocr verify-sensor verify-tap-cpu record-taps verify-latency verify-stt verify-streaming verify-subscription verify-memory run release install clean logs
+.PHONY: gen regen build test test-class verify-test-can-fail verify-test-class-can-fail verify-ocr verify-sensor verify-tap-cpu record-taps verify-latency verify-dropped-latency verify-stt verify-streaming verify-subscription verify-memory run release install clean logs
 
 ## Every recipe that filters xcodebuild through grep starts with `set -o pipefail`, so the
 ## pipeline reports xcodebuild's status rather than grep's. These targets used to end in
@@ -97,6 +97,12 @@ verify-latency: gen
 	@mkdir -p build/latency
 	TEST_RUNNER_VISHPROMPT_LATENCY=1 TEST_RUNNER_VISHPROMPT_LATENCY_CSV=$(CURDIR)/build/latency/latency-$$(date +%Y%m%d-%H%M%S).csv \
 		scripts/test-class.sh LatencyHarnessTests $(XCB) -configuration Release ENABLE_TESTABILITY=YES ARCHS=arm64 ONLY_ACTIVE_ARCH=NO
+
+## Time a dictation spoken while a long dropped one is still being transcribed for History, on the
+## Release build. See DroppedRecordingLatencyTests.
+verify-dropped-latency: gen
+	TEST_RUNNER_VISHPROMPT_LATENCY_DROPPED=1 scripts/test-class.sh DroppedRecordingLatencyTests $(XCB) \
+		-configuration Release ENABLE_TESTABILITY=YES ARCHS=arm64 ONLY_ACTIVE_ARCH=NO
 
 verify-streaming: gen
 	set -o pipefail; TEST_RUNNER_VISHPROMPT_STT=1 $(XCB) test -only-testing:VishPromptTests/StreamingIntegrationTests 2>&1 | \
