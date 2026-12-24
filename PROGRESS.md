@@ -851,3 +851,35 @@ Evidence:
 Not covered: no test presses keys on the real card, so the controller's own wiring was checked by
 reading only, and nobody has seen it in the app. Older and not fixed: a new dictation started just
 as the last one finishes transcribing or rewriting may still let the old one show or insert.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6), a new dictation is never mixed up with the last one
+
+**Closes** the bug left open at the end of the entry above. Starting a dictation while the last
+one was still finishing could insert or show the old one, stop the new recording, or put the old
+words on the clipboard as if you had copied them. The old one's last second could also be typed
+again at the start of the new one. Each dictation now keeps its own state (`DictationTurn`) and
+is checked after every wait; the audio of one is cleared before the next; pastes run one at a time.
+
+Unchanged on purpose: starting a new dictation drops the last one if it is not finished, unless
+you had already pressed Return on it. That now also covers the last moment of recording and the
+wait just before the paste.
+
+A separate Opus agent reviewed it. First verdict: not ready (the repeated last second, a long
+cancelled recording lost, and smaller ones). Second: ready once words said beside a password field
+stopped being saved to history. Third: ready.
+
+Evidence:
+- Tests written first, run on the old code → "Executed 19 tests, with 33 failures", exit 2.
+- `make test-class C=OverlappingDictationsTests` → "Executed 27 tests, with 0 failures", exit 0.
+- 22 deliberate breakages, one at a time: 21 caught at once. The other (words accepted with Return
+  dropped) was not, so a test was added that catches it. Every test but the plain one-dictation
+  one has failed on the old code or a breakage. Files restored each time.
+- `make test` → "Executed 711 tests, with 22 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+
+Not covered: nobody has tried it with a microphone, and the tests use stand-ins for the speech
+model, the keystroke and the microphone. Two small changes have no test: a copied item that is not
+an image while asking about a screenshot, and the live preview while its model is still loading.
+Follow-ups, all older: "paste again" from history, the menu bar and onboarding does not wait for a
+paste in progress; reading a selection with ⌘C can overlap a paste; a short press while the
+preview model loads leaves it polling until the next dictation.
