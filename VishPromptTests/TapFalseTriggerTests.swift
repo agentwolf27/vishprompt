@@ -8,11 +8,31 @@ final class TapFalseTriggerTests: XCTestCase {
     /// Every `idle*.csv` under Fixtures/taps, as "<surface>/<name>" or "<name>", sorted.
     private func idleFixtures() throws -> [String] {
         let root = try XCTUnwrap(Bundle(for: TapDetectorTests.self).resourceURL).appending(path: "Fixtures/taps")
+        return try Self.idleNames(under: root)
+    }
+
+    private static func idleNames(under root: URL) throws -> [String] {
+        // Both ends resolved the same way: cutting by length only works when they start alike.
+        let start = root.resolvingSymlinksInPath().path.count + 1
         let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL])
         return files
+            .map { $0.resolvingSymlinksInPath() }
             .filter { $0.pathExtension == "csv" && $0.deletingPathExtension().lastPathComponent.hasPrefix("idle") }
-            .map { String($0.deletingPathExtension().path.dropFirst(root.path.count + 1)) }
+            .map { String($0.deletingPathExtension().path.dropFirst(start)) }
             .sorted()
+    }
+
+    /// /tmp is a link to /private/tmp, and listing a folder gives the real path. A checkout there
+    /// must still find the recordings by name.
+    func testRecordingsAreFoundByNameThroughALinkedFolder() throws {
+        let folder = URL(filePath: "/tmp/vishprompt-taps-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder.appending(path: "bed"), withIntermediateDirectories: true)
+        for name in ["idle.csv", "bed/idle-1.csv", "bed/typing.csv"] {
+            try Data().write(to: folder.appending(path: name))
+        }
+        XCTAssertEqual(try Self.idleNames(under: folder), ["bed/idle-1", "idle"])
+        XCTAssertEqual(try Self.idleNames(under: URL(filePath: "/private" + folder.path)), ["bed/idle-1", "idle"])
     }
 
     /// The gate's numbers, from the files: replayed as the app samples it, with its input veto.
