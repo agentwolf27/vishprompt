@@ -234,11 +234,19 @@ final class DictationController {
 
     func stop() {
         chassisTapTrigger.setDictationRunning(false)
-        // Ends a recording as Escape does, so a long one is kept. A card can't be answered once the
-        // keyboard watch is off, so it is cancelled as Escape does too. Before `shutdown`: the
+        // A recording ends as Escape ends it, so pausing keeps a long one. (Quitting doesn't wait for
+        // it to be transcribed.) Anything later is let go as a new dictation lets it go: once paused
+        // nothing may be typed, and no key can answer a card. Before `shutdown`, because the
         // recording is taken from the microphone here.
+        let isRecording = capture.isCapturing && postRoll == nil
         monitor.stop()
-        if pending != nil { handlePreview(.cancel) }
+        if !isRecording {
+            letGo()
+            current = DictationTurn()
+            // The one started ahead for a Smart Paste or an edit; no longer current, it won't end it.
+            CLIPrespawner.shared.discard()
+            hide(after: 0)
+        }
         clipboardWatcher.stop()
         capture.shutdown()
         meterTimer?.invalidate()
@@ -392,9 +400,10 @@ final class DictationController {
 
         case let .discardCapture(reason):
             CLIPrespawner.shared.discard()
-            // A long recording cancelled by Escape is kept: transcribed, saved, copied.
+            // A long recording cancelled by Escape is kept: transcribed, saved, copied. Beside a
+            // password field it is not. Escape can't reach the app there, but Pause can.
             let heldFor = elapsed
-            if reason == .escape, HUDCopy.keepsCancelled(seconds: heldFor) {
+            if reason == .escape, HUDCopy.keepsCancelled(seconds: heldFor), !inserter.isBesidePasswordField {
                 let samples = capture.stop()
                 stopMeter()
                 current.livePartial = ""
@@ -439,17 +448,14 @@ final class DictationController {
         }
     }
 
-    /// Forgets the last dictation and starts this one: everything a key-down does before the
-    /// microphone. Apart from `beginCapture` so tests can overlap two dictations without one.
-    func startTurn(source: StartSource, in frontmost: FocusContext, app: String?) {
-        dismissTask?.cancel()
-        // Starting a new dictation abandons the previous one. Without this the old one runs
-        // to completion and inserts its text while this one is still recording.
+    /// Abandons the current dictation, wherever it has got to. What was said still goes to history,
+    /// unless a password field is in front. The caller replaces `current` before anything can wait:
+    /// that is what stops the old one from being shown or inserted.
+    private func letGo() {
         stopRewrite()
         activeWork = nil
-        // Its last words may still be arriving. The microphone belongs to this dictation now, so
-        // what the old one recorded is taken from it here: if the microphone then fails to start,
-        // key-up must not find those words and use them. They still go to history.
+        // Its last words may still be arriving. What it recorded is taken from the microphone here:
+        // if the next dictation's fails to start, key-up must not find those words and use them.
         let replaced = current
         if inserter.isBesidePasswordField { replaced.wasBesidePasswordField = true }
         if capture.isCapturing {
@@ -464,10 +470,19 @@ final class DictationController {
         postRoll = nil
         // A card nobody answered is saved the way Escape saves it.
         if let pending, !replaced.wasBesidePasswordField { recordCancelled(pending) }
-        // If the microphone then fails to start, no new preview replaces the old one.
+        // If the next microphone fails to start, no new preview replaces the old one.
         stopPreview(current)
         current.contextTask?.cancel()
         clearPending()
+    }
+
+    /// Forgets the last dictation and starts this one: everything a key-down does before the
+    /// microphone. Apart from `beginCapture` so tests can overlap two dictations without one.
+    func startTurn(source: StartSource, in frontmost: FocusContext, app: String?) {
+        dismissTask?.cancel()
+        // Without this the old one runs to completion and inserts its text while this one is still
+        // recording.
+        letGo()
         lastError = nil
         let turn = DictationTurn()
         turn.startSource = source
