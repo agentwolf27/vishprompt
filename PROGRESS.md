@@ -883,3 +883,42 @@ an image while asking about a screenshot, and the live preview while its model i
 Follow-ups, all older: "paste again" from history, the menu bar and onboarding does not wait for a
 paste in progress; reading a selection with ⌘C can overlap a paste; a short press while the
 preview model loads leaves it polling until the next dictation.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6), follow-ups to overlapping dictations
+
+**Closes** the three follow-ups at the end of the entry above, one gap and one test bug. On the
+local branch `fix/paste-follow-ups`, from `dev` at 12bf87b; not pushed.
+- "Paste again" waits for a paste in progress, and pastes nothing if you changed app meanwhile.
+- Reading a selection with ⌘C and pasting take turns with the clipboard.
+- A short press while the live preview's model loads no longer leaves it checking for audio.
+- A dictation dropped by the next one is saved to History as cancelled, dated when it was said, so
+  "Paste again" still gives the newer one. Not saved: words dropped beside a password field,
+  unless they had been accepted. A request made with fn+V or about a selection is kept as what was
+  asked, with no result. Words said just after taking a screenshot are kept as ordinary words.
+- The tap recordings are found by name, so their test passes in a checkout under /tmp. The
+  recordings and the pinned numbers are unchanged.
+
+A separate Opus agent reviewed it: no lost words or double pastes; it found the password field and
+the fn+V screenshot request, both fixed after. Checking those fixes, it said ready and named two
+rare ways password-field words were still saved; both are fixed too, and
+it read those fixes and said ready. One negligible gap is left: a password field that appears,
+refuses the paste and goes away again in the instant before the next key-down.
+
+Evidence:
+- Tests first, on the old code: `make test-class C=InserterTests` → 7 run, 3 failures.
+  `LivePreviewTests` → 8 run, 7 failures. `TapFalseTriggerTests` → 5 run, 1 failure.
+  `make test-class C=OverlappingDictationsTests` → "Executed 35 tests, with 16 failures", exit 2.
+  After the review: 4 tests failed on the unfixed code, exit 2. After the second look: "Executed 40
+  tests, with 2 failures", exit 2.
+- Two clipboard tests had never failed. With their fixes removed on purpose, both did. Restored.
+- `make test` → "Executed 737 tests, with 22 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+
+**Mistake:** the `/verify` skill ran every PLAN.md command in the main checkout, without the shared
+lock, from 02:42:54 to about 02:45:30, before it was stopped. It rebuilt the ignored project file
+and wrote to the ignored `build` folder there. No tracked file or tap recording changed, and
+nothing was ticked from it.
+
+Not covered: nobody has tried it with a microphone; the tests use stand-ins for the speech model,
+the keystroke and the microphone. Not measured: whether finishing a long dropped recording delays
+the next one. Still open: "Paste again" in the menu bar says nothing on screen when it can't paste.
