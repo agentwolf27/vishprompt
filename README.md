@@ -170,7 +170,7 @@ the grants to the exact binary and every rebuild loses them.
 | Slack, iMessage, WhatsApp, Discord | Light cleanup that keeps your register, lowercase included. |
 | Mail, Gmail, Superhuman | The ask in the first sentence, short paragraphs. |
 | A shell prompt with no agent | Exactly what you said. Never capitalised, never punctuated. |
-| A password field, or Terminal with Secure Keyboard Entry | Nothing is inserted. The overlay says so and the transcript goes to your clipboard. |
+| A password field, or Terminal with Secure Keyboard Entry | Nothing is inserted. The overlay says so and the transcript goes to your clipboard. It is saved to history only if you had already started another dictation. |
 
 Hold `shift` with the trigger for verbatim, `control` for a full compile. Say "verbatim:" or
 "prompt mode" to do the same with your voice. Shift keeps every word, a phrase like "prompt mode"

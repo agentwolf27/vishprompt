@@ -83,8 +83,7 @@ final class LatencyHarnessTests: XCTestCase {
                 policy: PasteRestorePolicy(receiptTimeout: 0.02, quietPeriod: 0.01, maximumWait: 0.05),
                 pasteboard: pasteboard, poster: poster, isTrusted: { true }, isSecureInput: { false }
             )
-            inserter.onChordPosted = { marks[.pasted] = .now }
-            try await inserter.insert(compiled.text, strategy: .paste)
+            try await inserter.insert(compiled.text, strategy: .paste, onPosted: { marks[.pasted] = .now })
 
             guard trial > 0 else { continue }
             func ms(_ from: ContinuousClock.Instant, _ to: Stage) -> Double {

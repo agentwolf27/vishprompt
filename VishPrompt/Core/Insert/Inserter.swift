@@ -50,10 +50,9 @@ final class Inserter {
     private let poster: any KeyEventPosting
     private let isTrusted: () -> Bool
     private let isSecureInput: () -> Bool
-    /// Called the moment the paste keystroke is sent, which is when the text lands. The
-    /// clipboard restore that follows can take a few hundred milliseconds and is not latency
-    /// the user feels, so timings mark this instead.
-    var onChordPosted: (() -> Void)?
+    private let modifiersHeld: () -> CGEventFlags
+    /// The latest insert, until the user's clipboard is back.
+    private var latest: Task<Void, any Error>?
     /// Marks our own pasteboard entry so we never restore over someone else's copy.
     private static let sessionType = NSPasteboard.PasteboardType("com.vish.visprflow.session")
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
@@ -66,8 +65,10 @@ final class Inserter {
         pasteboard: NSPasteboard = .general,
         poster: any KeyEventPosting = SystemKeyPoster(),
         isTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
-        isSecureInput: @escaping () -> Bool = { SecureInput.isActive }
+        isSecureInput: @escaping () -> Bool = { SecureInput.isActive },
+        modifiersHeld: @escaping () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) }
     ) {
+        self.modifiersHeld = modifiersHeld
         self.policy = policy
         self.pasteboard = pasteboard
         self.poster = poster
@@ -76,7 +77,42 @@ final class Inserter {
     }
 
     /// Inserts `text`, choosing the mechanism the target app tolerates.
-    func insert(_ text: String, strategy: InsertionStrategy) async throws {
+    ///
+    /// One at a time: a paste borrows the clipboard for a moment, and a second one starting then
+    /// would take the first one's words for the user's own copy. And once begun it finishes,
+    /// even if the caller is cancelled: giving the clipboard back early makes a slow app paste
+    /// the user's old copy instead.
+    ///
+    /// `confirm` is asked just before anything is changed; what it throws is thrown here, with
+    /// the clipboard untouched. `onPosted` is called the moment the paste keystroke is sent,
+    /// which is when the text lands: the clipboard restore after it is not latency the user feels.
+    func insert(
+        _ text: String,
+        strategy: InsertionStrategy,
+        confirm: @escaping @MainActor () throws -> Void = {},
+        onPosted: @escaping @MainActor () -> Void = {}
+    ) async throws {
+        let previous = latest
+        let work = Task {
+            _ = await previous?.result
+            try confirm()
+            try await perform(text, strategy: strategy, confirm: confirm, onPosted: onPosted)
+        }
+        latest = work
+        try await work.value
+    }
+
+    /// Returns once no insert is borrowing the clipboard.
+    func clipboardSettled() async {
+        _ = await latest?.result
+    }
+
+    private func perform(
+        _ text: String,
+        strategy: InsertionStrategy,
+        confirm: @MainActor () throws -> Void,
+        onPosted: @MainActor () -> Void
+    ) async throws {
         guard !text.isEmpty else { return }
         guard isTrusted() else { throw InsertionError.notTrusted }
         if isSecureInput() {
@@ -97,12 +133,12 @@ final class Inserter {
                 try insertViaAccessibility(text)
             } catch {
                 Log.insert.info("Accessibility insert refused; falling back to paste")
-                try await paste(text, chord: .commandV)
+                try await paste(text, chord: .commandV, confirm: confirm, onPosted: onPosted)
             }
         case .paste:
-            try await paste(text, chord: .commandV)
+            try await paste(text, chord: .commandV, confirm: confirm, onPosted: onPosted)
         case .pasteShiftInsert:
-            try await paste(text, chord: .shiftInsert)
+            try await paste(text, chord: .shiftInsert, confirm: confirm, onPosted: onPosted)
         case .typing:
             try type(text)
         }
@@ -139,12 +175,18 @@ final class Inserter {
         case shiftInsert
     }
 
-    private func paste(_ text: String, chord: PasteChord) async throws {
+    private func paste(
+        _ text: String,
+        chord: PasteChord,
+        confirm: @MainActor () throws -> Void,
+        onPosted: @MainActor () -> Void
+    ) async throws {
+        await waitForModifiersToClear()
+        // Nothing waits between here and the keystroke.
+        try confirm()
+
         let pasteboard = self.pasteboard
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
-
-        await waitForModifiersToClear()
-
         let owner = PasteOwner(text: text)
         pasteboard.clearContents()
         pasteboard.declareTypes([.string, Self.sessionType, Self.transientType], owner: owner)
@@ -165,7 +207,7 @@ final class Inserter {
             throw error
         }
         let postedAt = ContinuousClock.now
-        onChordPosted?()
+        onPosted()
 
         // Wait for the target app to actually read our data, then restore.
         while true {
@@ -206,8 +248,7 @@ final class Inserter {
     private func waitForModifiersToClear() async {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(250))
         while ContinuousClock.now < deadline {
-            let held = CGEventSource.flagsState(.combinedSessionState)
-            if held.intersection(Self.contaminatingFlags).isEmpty { return }
+            if modifiersHeld().intersection(Self.contaminatingFlags).isEmpty { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
         Log.insert.info("Pasting with a modifier still held; the chord sets its own flags explicitly")
