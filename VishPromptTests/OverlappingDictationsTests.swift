@@ -770,10 +770,92 @@ final class OverlappingDictationsTests: XCTestCase {
         controller.stop()
         try await until("the overlay is free") { self.controller.hud == .hidden }
         try await until("the card is in history") { try self.rows().map(\.status) == [.cancelled] }
+        XCTAssertNil(try rows().first?.firstAction, "a key nobody pressed was counted")
         trusted = false
         await controller.pasteAgain(into: 1)
         XCTAssertEqual(copied, ["the old words"])
         guard case .failed = controller.hud else { return XCTFail("nothing said why: \(controller.hud)") }
+    }
+
+    /// A password field hides the keyboard from the app, so Escape can't get here, but Pause can.
+    func testPausingBesideAPasswordFieldSavesNoCard() async throws {
+        try await firstIsOnItsCard()
+        secureInput = true
+        controller.stop()
+        try await until("the overlay is free") { self.controller.hud == .hidden }
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "a card beside a password field was saved")
+        XCTAssertEqual(copied, [])
+    }
+
+    func testALongRecordingEndedBesideAPasswordFieldIsNotKept() async throws {
+        longRecording()
+        secureInput = true
+        controller.handle(.discardCapture(reason: .escape))
+        await settle(0.2)
+        XCTAssertEqual(speech.received.count, 0, "words said beside a password field were transcribed")
+        speech.release("the old words")
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+        XCTAssertEqual(copied, [])
+    }
+
+    func testALongRecordingEndedElsewhereIsKept() async throws {
+        longRecording()
+        controller.handle(.discardCapture(reason: .escape))
+        capture.shutdown()
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+    }
+
+    /// Nothing may be typed, and no card may come up, once the app is paused. The words are kept.
+    func testPausingInTheLastFractionOfASecondKeepsTheWords() async throws {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.finishCapture(modifiers: .shift)
+        controller.stop()
+        try await until("the overlay is free") { self.controller.hud == .hidden }
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    func testPausingWhileTranscribingInsertsNothing() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        try await until("the overlay is free") { self.controller.hud == .hidden }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    func testPausingWhileRewritingPutsUpNoCard() async throws {
+        try await firstIsBeingRewritten(source: .palmDouble)
+        controller.stop()
+        try await until("the overlay is free") { self.controller.hud == .hidden }
+        compiler.release("The first thing.")
+        try await firstIsKept("um so the first thing I would like to say is quite a bit longer than this")
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// Return was pressed before the pause, so these words were asked for.
+    func testPausingWhilePastingFinishesThePaste() async throws {
+        try await firstIsAcceptedWithReturn()
+        controller.stop()
+        poster.gate.open(nil)
+        try await until("it is in history") { try self.rows().map(\.status) == [.inserted] }
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 1, "saved twice")
+        XCTAssertEqual(poster.pasted, ["the old words"])
     }
 
     /// Left recording, the first press after resuming would end a dictation nobody is making.
@@ -827,6 +909,14 @@ final class OverlappingDictationsTests: XCTestCase {
             if case .inserted = self.controller.hud { return true }
             return false
         }
+    }
+
+    /// Hands-free for longer than the length a cancelled recording is kept from.
+    private func longRecording() {
+        keyDown("First")
+        controller.current.startedAt = Date(timeIntervalSinceNow: -HUDCopy.keepCancelledAfter - 1)
+        capture.beginAccumulating()
+        speak(0.1)
     }
 
     private func firstIsBeingRewritten(source: StartSource = .fnHold) async throws {
