@@ -43,6 +43,7 @@ final class DictationController {
     @ObservationIgnored private let copyForUser: @MainActor (String, Bool) -> Void
     /// How long a card waits for an answer before it lets the preview keys go.
     @ObservationIgnored private let previewLifetime: TimeInterval
+    @ObservationIgnored private let countShortCancel: @MainActor () -> Void
     /// False in tests, which read `hud` and put nothing on the user's screen.
     @ObservationIgnored private let showsOverlay: Bool
     @ObservationIgnored private var panel: HUDPanel?
@@ -162,6 +163,8 @@ final class DictationController {
         /// The words, and whether to mark them as secret so clipboard managers skip them.
         var copyForUser: @MainActor (String, Bool) -> Void = { TextRescue.copy($0, concealed: $1) }
         var previewLifetime: TimeInterval = 90
+        /// A short dictation was cancelled with Escape.
+        var countShortCancel: @MainActor () -> Void = { ShortCancelCounter().increment() }
         var showsOverlay = true
         var readClipboard: @MainActor () -> ClipContent = { ClipboardReader.read() }
     }
@@ -181,6 +184,7 @@ final class DictationController {
         self.history = surroundings.history
         self.copyForUser = surroundings.copyForUser
         self.previewLifetime = surroundings.previewLifetime
+        self.countShortCancel = surroundings.countShortCancel
         self.showsOverlay = surroundings.showsOverlay
         self.readClipboard = surroundings.readClipboard
         self.transcriber = transcriber
@@ -409,7 +413,7 @@ final class DictationController {
             // password field it is not. Escape can't reach the app there, but Pause can.
             let heldFor = elapsed
             notePasswordField(current)
-            if reason == .escape, HUDCopy.keepsCancelled(seconds: heldFor), !current.wasBesidePasswordField {
+            if reason == .escape || reason == .paused, HUDCopy.keepsCancelled(seconds: heldFor), !current.wasBesidePasswordField {
                 let samples = capture.stop()
                 stopMeter()
                 current.livePartial = ""
@@ -436,11 +440,11 @@ final class DictationController {
             case .noSpeech:
                 // A tap nobody meant, most likely. Nothing to say either.
                 hide(after: 0)
-            case .escape, .resynchronise:
+            case .escape, .paused, .resynchronise:
                 current.pasteRead = nil
                 current.editRead = nil
                 // A short cancel writes no row; it is counted, so Home can say how often.
-                if reason == .escape { ShortCancelCounter().increment() }
+                if reason == .escape { countShortCancel() }
                 show(.cancelled)
                 hide(after: 0.8)
             case .tooLong:
@@ -1546,14 +1550,32 @@ final class DictationController {
         }
     }
 
-    // MARK: Paste again
+    // MARK: Copy and paste again
+
+    /// The menu's "Copy": the last dictation, on the clipboard.
+    func copyLastDictation() {
+        do {
+            guard let text = try lastDictationText() else {
+                sayBetweenDictations(HUDCopy.nothingToCopy)
+                return
+            }
+            copyForUser(text, false)
+        } catch {
+            Log.app.error("Could not read the last dictation: \(error.localizedDescription, privacy: .public)")
+            sayBetweenDictations(HUDCopy.historyUnreadableForCopy)
+        }
+    }
+
+    private func lastDictationText() throws -> String? {
+        guard let queue = history ?? Database.queue else { throw DatabaseError(message: "not open") }
+        return try Database.lastDictationText(in: queue)
+    }
 
     /// The menu's "Paste again": the last dictation, into the app that was in front.
     func pasteAgain(into app: pid_t?) async {
         let text: String?
         do {
-            guard let queue = history ?? Database.queue else { throw DatabaseError(message: "not open") }
-            text = try Database.lastDictationText(in: queue)
+            text = try lastDictationText()
         } catch {
             Log.app.error("Could not read the last dictation: \(error.localizedDescription, privacy: .public)")
             sayBetweenDictations(HUDCopy.historyUnreadable)

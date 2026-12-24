@@ -28,6 +28,7 @@ final class OverlappingDictationsTests: XCTestCase {
     /// How often a paste has looked at the held keys: above zero, one is waiting for them.
     private var heldReads = 0
     private var secureInput = false
+    private var shortCancels = 0
     private var trusted = true
     private var frontApp: pid_t = 1
     /// Runs once, the next time the app asks whether a password field has the keyboard.
@@ -53,6 +54,7 @@ final class OverlappingDictationsTests: XCTestCase {
         held = []
         heldReads = 0
         secureInput = false
+        shortCancels = 0
         trusted = true
         frontApp = 1
         onNextSecureCheck = nil
@@ -99,6 +101,7 @@ final class OverlappingDictationsTests: XCTestCase {
                     if $1 { self?.marked.append($0) } else { self?.copied.append($0) }
                 },
                 previewLifetime: previewLifetime,
+                countShortCancel: { [weak self] in self?.shortCancels += 1 },
                 showsOverlay: false,
                 readClipboard: { [pasteboard] in ClipboardReader.read(from: pasteboard!) }
             )
@@ -675,6 +678,36 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(copied, [])
     }
 
+    // MARK: "Copy" in the menu
+
+    func testCopyCopiesTheLastDictation() async throws {
+        try save("the last words")
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, ["the last words"])
+    }
+
+    func testCopyWithNoDictationsSaysSo() {
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+    }
+
+    func testCopySaysSoWhenHistoryCannotBeRead() async throws {
+        try await history.write { try $0.execute(sql: "DROP TABLE dictation") }
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.historyUnreadableForCopy))
+    }
+
+    func testCopyWithNoDictationsLeavesTheOneInProgressAlone() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        controller.copyLastDictation()
+        XCTAssertEqual(controller.hud, .transcribing)
+        XCTAssertEqual(copied, [])
+    }
+
     // MARK: "Paste again" in the menu
 
     func testPasteAgainPastesTheLastDictation() async throws {
@@ -1134,7 +1167,37 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertTrue(monitor.isRecording)
         monitor.stop()
         XCTAssertFalse(monitor.isRecording)
-        XCTAssertEqual(actions.withLock { $0.last }, .discardCapture(reason: .escape))
+        XCTAssertEqual(actions.withLock { $0.last }, .discardCapture(reason: .paused), "Home counts Escapes, and this is not one")
+    }
+
+    func testPausingAShortRecordingIsNotCountedAsACancel() {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .paused))
+        XCTAssertEqual(shortCancels, 0)
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertEqual(controller.hud, .cancelled)
+    }
+
+    func testEscapeOnAShortRecordingIsCounted() {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .escape))
+        XCTAssertEqual(shortCancels, 1)
+        XCTAssertEqual(controller.hud, .cancelled)
+    }
+
+    func testPausingALongRecordingKeepsIt() async throws {
+        longRecording()
+        controller.handle(.discardCapture(reason: .paused))
+        capture.shutdown()
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(shortCancels, 0)
     }
 
     func testPausingWithNothingInProgressSaysNothing() {
