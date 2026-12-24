@@ -57,8 +57,8 @@ enum MenuModel {
         }
     }
 
-    /// The overlay that says why nothing was copied belongs to the controller. Before setup is
-    /// finished there is none, and the words are copied all the same.
+    /// The overlay that says why nothing was copied belongs to the controller, which exists from
+    /// launch. Without one the words are still copied, but nothing can say why they were not.
     static func copyLastDictation(with dictation: DictationController?) {
         if let dictation { return dictation.copyLastDictation() }
         guard let queue = Database.queue, let text = try? Database.lastDictationText(in: queue) else { return }
