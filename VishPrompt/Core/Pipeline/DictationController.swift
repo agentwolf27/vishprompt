@@ -1,4 +1,5 @@
 import AppKit
+import GRDB
 import Observation
 import SwiftUI
 
@@ -30,42 +31,43 @@ final class DictationController {
     /// The project words the last dictation used, for the Vocabulary pane.
     private(set) var lastVocabulary: VocabularySnapshot?
 
-    @ObservationIgnored private let capture = AudioCapture()
+    @ObservationIgnored private let capture: AudioCapture
     @ObservationIgnored private let transcriber: any Transcriber
     @ObservationIgnored private let compiler: any PromptCompiling
     @ObservationIgnored private let inserter: Inserter
     @ObservationIgnored private let monitor: HotkeyMonitor
     @ObservationIgnored private let settings: DestinationSettings
+    /// The history to write to. Nil means the app's own, once it has been opened.
+    @ObservationIgnored private let history: DatabaseQueue?
+    /// Hands words back on the clipboard when they could not be inserted.
+    @ObservationIgnored private let copyForUser: @MainActor (String) -> Void
+    /// False in tests, which read `hud` and put nothing on the user's screen.
+    @ObservationIgnored private let showsOverlay: Bool
     @ObservationIgnored private var panel: HUDPanel?
     /// Weak handle to self, shared by the hotkey callback and the overlay's root view.
     @ObservationIgnored private let selfBox: ControllerBox
 
-    @ObservationIgnored private var trace = Trace()
-    @ObservationIgnored private var startedAt: Date?
+    /// The dictation the overlay belongs to. Replaced at every key-down.
+    @ObservationIgnored private var current = DictationTurn()
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
     @ObservationIgnored private var activeWork: Task<Void, Never>?
+    /// Collecting the last words after the key came up.
+    @ObservationIgnored private var postRoll: Task<Void, Never>?
     @ObservationIgnored private var previewTimeout: Task<Void, Never>?
-    @ObservationIgnored private var contextTask: Task<FocusContext, Never>?
-    @ObservationIgnored private var capturedContext = FocusContext.unknown
     @ObservationIgnored private let vocabulary = VocabularyCache()
     @ObservationIgnored private let streaming = StreamingTranscriber()
-    /// Live transcript from the streaming model, shown in the overlay while the user speaks.
-    @ObservationIgnored private var livePartial = ""
     @ObservationIgnored private var triggerHealth = TriggerHealth()
     @ObservationIgnored private var currentTrigger: TriggerKey
     /// Set when the trigger looks like it is firing while the user types, for the setup window.
     private(set) var triggerWarning: String?
     /// The dictation waiting for the user to press Return.
     @ObservationIgnored private var pending: Pending?
-    /// Set when V turned this capture into a Smart Paste: reads the clipboard as it was then.
-    @ObservationIgnored private var pasteRead: Task<ClipContent, Never>?
-    /// Set when R turned this capture into an edit of the selection: reads it as it was then.
-    @ObservationIgnored private var editRead: Task<SelectionContent, Never>?
     /// Builds the paster per request, so a provider changed in Settings applies immediately.
     @ObservationIgnored private let makePaster: @Sendable () -> SmartPaster
 
     private struct Pending {
+        let turn: DictationTurn
         var transcript: Transcript
         var compiled: CompiledPrompt
         var destination: Destination
@@ -90,26 +92,14 @@ final class DictationController {
 
     /// The preview on screen, so ↑ and ↓ can redraw it scrolled.
     @ObservationIgnored private var lastPreview: PreviewHUD?
-    /// The app in front at key-down, named while listening so the user sees where it will go.
-    @ObservationIgnored private var listeningApp: String?
-    /// Which app or site this dictation went to: the bundle id from key-down, the browser host
-    /// once the slow context is joined. Written to the history row.
-    @ObservationIgnored private var recordedIdentity = AppIdentity.unknown
-    /// What started the dictation in progress, for the history row and the log.
-    @ObservationIgnored private var startSource: StartSource = .fnHold
     /// The palm gesture about to start a session, set just before its tap is reported.
     @ObservationIgnored private var pendingPalmSource: StartSource?
-    /// What happened on the preview card, for the history row.
-    @ObservationIgnored private var previewSignals = PreviewSignals()
     /// Whether anything has been heard since the capture began, for the tap-session guard.
     @ObservationIgnored private var heardSpeech = false
     /// The last insert, for the 30 s ⌘Z window.
     @ObservationIgnored private var lastInsert: (id: String, bundle: String?, at: Date)?
     /// The capsule waiting to appear, for triggers that may turn out to be a shortcut.
     @ObservationIgnored private var revealTask: Task<Void, Never>?
-    /// Set while the dictation in flight is a screenshot turned into a prompt, so History can
-    /// say "Screenshot fix". Cleared at every key-down.
-    @ObservationIgnored private var isScreenshotFix = false
 
     /// A screenshot prompt waiting in the preview. Tab drops or restores the screenshot text.
     struct FixPreview {
@@ -125,6 +115,7 @@ final class DictationController {
     }
 
     /// Notices when a screenshot was just copied, so "fix this" can pick it up.
+    @ObservationIgnored private let readClipboard: @MainActor () -> ClipContent
     @ObservationIgnored private let clipboardWatcher = ClipboardWatcher()
     /// A screenshot copied longer ago than this is not picked up by an ordinary dictation:
     /// "fix this" should never fix last hour's error.
@@ -156,14 +147,34 @@ final class DictationController {
     /// real dictation.
     private let maximumHold: TimeInterval = 300
 
+    /// What a dictation touches on the Mac besides the focused app, so a test can keep it off the
+    /// microphone, the user's history, their clipboard and their screen. One optional value
+    /// rather than five defaults: see the compiler crash noted in `init`.
+    @MainActor
+    struct Surroundings {
+        var capture = AudioCapture()
+        /// Nil means the app's own history.
+        var history: DatabaseQueue?
+        var copyForUser: @MainActor (String) -> Void = { TextRescue.copy($0) }
+        var showsOverlay = true
+        var readClipboard: @MainActor () -> ClipContent = { ClipboardReader.read() }
+    }
+
     init(
         transcriber: any Transcriber = ParakeetTranscriber(),
         compiler: any PromptCompiling = Compiler(policySource: ProviderSettings.live),
         inserter: Inserter = Inserter(),
         settings: DestinationSettings = DestinationSettings(),
         trigger: TriggerKey = .fn,
-        makePaster: (@Sendable () -> SmartPaster)? = nil
+        makePaster: (@Sendable () -> SmartPaster)? = nil,
+        surroundings: Surroundings? = nil
     ) {
+        let surroundings = surroundings ?? Surroundings()
+        self.capture = surroundings.capture
+        self.history = surroundings.history
+        self.copyForUser = surroundings.copyForUser
+        self.showsOverlay = surroundings.showsOverlay
+        self.readClipboard = surroundings.readClipboard
         self.transcriber = transcriber
         self.compiler = compiler
         self.inserter = inserter
@@ -198,7 +209,7 @@ final class DictationController {
                                 frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         else { return }
         lastInsert = nil
-        guard let queue = Database.queue else { return }
+        guard let queue = history ?? Database.queue else { return }
         Task.detached {
             do { try await HistoryStore.markUndo(id: last.id, in: queue) } catch {
                 Log.db.error("Could not mark undo: \(error.localizedDescription, privacy: .public)")
@@ -321,34 +332,34 @@ final class DictationController {
 
     // MARK: Gesture handling
 
-    private func handle(_ action: HotkeyAction) {
+    func handle(_ action: HotkeyAction) {
         switch action {
         case .none:
             break
 
         case .startCapture:
-            startSource = monitor.startedByTap ? (pendingPalmSource ?? .palmDouble) : .fnHold
+            let source = monitor.startedByTap ? (pendingPalmSource ?? .palmDouble) : StartSource.fnHold
             pendingPalmSource = nil
-            Log.app.info("Dictation started: \(self.startSource.rawValue, privacy: .public)")
+            Log.app.info("Dictation started: \(source.rawValue, privacy: .public)")
             heardSpeech = false
-            if startSource.isPalm, HandsFreeSettings().tapStartSound {
+            if source.isPalm, HandsFreeSettings().tapStartSound {
                 // A short system sound, so a session a false tap started is noticed at once.
                 NSSound(named: NSSound.Name("Tink"))?.play()
             }
-            beginCapture()
+            beginCapture(source: source)
 
         case .lockedOn:
             if !monitor.startedByTap {
-                startSource = .fnDoubleTap
-                Log.app.info("Dictation started: \(self.startSource.rawValue, privacy: .public)")
+                current.startSource = .fnDoubleTap
+                Log.app.info("Dictation started: \(self.current.startSource.rawValue, privacy: .public)")
             }
             show(.listening(
                 level: capture.currentLevel,
                 seconds: elapsed,
                 locked: true,
-                partial: livePartial,
-                mode: pasteRead != nil ? .paste : editRead != nil ? .edit : .dictate,
-                app: listeningApp
+                partial: current.livePartial,
+                mode: current.pasteRead != nil ? .paste : current.editRead != nil ? .edit : .dictate,
+                app: current.listeningApp
             ))
 
         case .smartPaste:
@@ -356,35 +367,22 @@ final class DictationController {
             // another copy could have replaced it. But not inside this callback: an app that
             // promised its data lazily is asked for it on read, which can take long enough
             // for macOS to disable the tap. The task runs as soon as the callback returns.
-            pasteRead = Task { @MainActor in ClipboardReader.read() }
-            hudContext.mode = .paste
+            use(clip: Task { @MainActor in await self.usersClip() })
             Log.app.info("Smart Paste requested")
             prespawnForChord()
 
         case .editSelection:
             // Read the selection now, while it is certainly still selected. Off the callback,
             // like the clipboard: an Accessibility read or a ⌘C can take a moment.
-            editRead = Task { @MainActor in await SelectionReader().read() }
-            hudContext.mode = .edit
+            use(selection: Task { @MainActor [inserter] in
+                await inserter.clipboardSettled()
+                return await SelectionReader().read()
+            })
             Log.app.info("Edit selection requested")
             prespawnForChord()
 
         case let .finishCapture(modifiers, _):
-            trace.mark(.keyUp)
-            // The take's length stays on screen, frozen, while it transcribes and rewrites.
-            hudContext.takeSeconds = elapsed
-            stopMeter()
-            // Show "Transcribing" straight away: the post-roll below is a real wait, and an
-            // overlay still saying "Listening" after the key is up reads as a hang.
-            show(.transcribing)
-            // The last fraction of a second has been spoken but not yet delivered by the tap,
-            // so stopping on the key-up alone truncates the final word.
-            Task { [weak self] in
-                guard let self else { return }
-                let samples = await capture.stopAfterPostRoll()
-                trace.mark(.postRollDone)
-                finish(samples: samples, modifiers: modifiers)
-            }
+            finishCapture(modifiers: modifiers)
 
         case let .discardCapture(reason):
             CLIPrespawner.shared.discard()
@@ -393,18 +391,18 @@ final class DictationController {
             if reason == .escape, HUDCopy.keepsCancelled(seconds: heldFor) {
                 let samples = capture.stop()
                 stopMeter()
-                livePartial = ""
+                current.livePartial = ""
                 Task { [streaming] in await streaming.cancel() }
                 clearPending()
-                pasteRead = nil
-                editRead = nil
+                current.pasteRead = nil
+                current.editRead = nil
                 keepCancelled(samples)
                 Log.app.info("Long dictation cancelled after \(Int(heldFor), privacy: .public)s; keeping the transcript")
                 return
             }
-            capture.discard()
+            capture.discard(keepsLeadIn: reason == .tooShort)
             stopMeter()
-            livePartial = ""
+            current.livePartial = ""
             Task { [streaming] in await streaming.cancel() }
             clearPending()
             switch reason {
@@ -418,8 +416,8 @@ final class DictationController {
                 // A tap nobody meant, most likely. Nothing to say either.
                 hide(after: 0)
             case .escape, .resynchronise:
-                pasteRead = nil
-                editRead = nil
+                current.pasteRead = nil
+                current.editRead = nil
                 // A short cancel writes no row; it is counted, so Home can say how often.
                 if reason == .escape { ShortCancelCounter().increment() }
                 show(.cancelled)
@@ -435,30 +433,70 @@ final class DictationController {
         }
     }
 
-    private func beginCapture() {
+    /// Forgets the last dictation and starts this one: everything a key-down does before the
+    /// microphone. Apart from `beginCapture` so tests can overlap two dictations without one.
+    func startTurn(source: StartSource, in frontmost: FocusContext, app: String?) {
         dismissTask?.cancel()
         // Starting a new dictation abandons the previous one. Without this the old one runs
         // to completion and inserts its text while this one is still recording.
         stopRewrite()
         activeWork = nil
+        // Its last words may still be arriving. The microphone belongs to this dictation now, so
+        // it must not be stopped for the old one, and what the old one recorded goes now: if the
+        // microphone then fails to start, key-up must not find those words and use them.
+        postRoll?.cancel()
+        postRoll = nil
+        if capture.isCapturing { capture.discard() }
+        current.contextTask?.cancel()
         clearPending()
-        trace = Trace()
-        trace.mark(.keyDown)
-        startedAt = Date()
         lastError = nil
-        pasteRead = nil
-        editRead = nil
+        let turn = DictationTurn()
+        turn.startSource = source
+        turn.trace.mark(.keyDown)
+        turn.startedAt = Date()
+        turn.capturedContext = frontmost
+        turn.recordedIdentity = AppIdentity.make(frontmost)
+        turn.listeningApp = app
+        current = turn
+    }
+
+    private func isCurrent(_ turn: DictationTurn) -> Bool { turn === current }
+
+    /// Asked after every wait. Work can finish just as it is cancelled, and some of it takes no
+    /// notice, so this is what stops a replaced dictation from being shown or inserted.
+    private func checkCurrent(_ turn: DictationTurn) throws {
+        try Task.checkCancellation()
+        guard isCurrent(turn) else { throw CancellationError() }
+    }
+
+    /// What the user has on the clipboard. While the last dictation is still being pasted that is
+    /// its words, for a moment, so this waits until the user's own copy is back.
+    func usersClip() async -> ClipContent {
+        await inserter.clipboardSettled()
+        return readClipboard()
+    }
+
+    /// This dictation is about the clipboard.
+    func use(clip: Task<ClipContent, Never>) {
+        current.pasteRead = clip
+        hudContext.mode = .paste
+    }
+
+    /// This dictation is about the selected text.
+    func use(selection: Task<SelectionContent, Never>) {
+        current.editRead = selection
+        hudContext.mode = .edit
+    }
+
+    private func beginCapture(source: StartSource) {
         // Only the cheap half here: this runs inside the event-tap callback, and a slow
         // callback makes macOS disable the tap, which loses the key-up and the dictation.
         let frontmost = FocusContextProvider.frontmost()
-        capturedContext = frontmost
-        recordedIdentity = AppIdentity.make(frontmost)
-        listeningApp = NSWorkspace.shared.frontmostApplication?.localizedName
-        isScreenshotFix = false
+        startTurn(source: source, in: frontmost, app: NSWorkspace.shared.frontmostApplication?.localizedName)
         silenceLimit = HandsFreeSettings().silenceLimit
         hudContext = HUDContext(
             mode: .dictate,
-            app: listeningApp,
+            app: current.listeningApp,
             takeSeconds: nil,
             triggerName: currentTrigger.displayName,
             startedByTap: monitor.startedByTap,
@@ -479,23 +517,22 @@ final class DictationController {
         }
         // The expensive half (ps, lsof, git, AppleScript) runs while the user is still
         // speaking and is joined only when the transcript is ready.
-        contextTask?.cancel()
-        contextTask = Task.detached(priority: .userInitiated) {
+        current.contextTask = Task.detached(priority: .userInitiated) {
             FocusContextProvider.enrich(frontmost)
         }
 
         do {
             try capture.start()
-            trace.mark(.captureStarted)
-            livePartial = ""
+            current.trace.mark(.captureStarted)
             revealListening()
             // Transcribe while the user is still talking, so the words are already decoded when
             // the key comes up rather than the whole utterance waiting until then.
+            let turn = current
             Task { [weak self] in
                 guard let self else { return }
                 do {
                     try await streaming.begin(draining: capture) { partial in
-                        Task { @MainActor [weak self] in self?.livePartial = partial }
+                        Task { @MainActor in turn.livePartial = partial }
                     }
                 } catch {
                     // The batch transcriber still runs at key-up, so this only costs the live
@@ -511,7 +548,28 @@ final class DictationController {
         }
     }
 
-    private func finish(samples: [Float], modifiers: GestureModifiers) {
+    /// The key came up: take the audio, then work on it.
+    func finishCapture(modifiers: GestureModifiers) {
+        current.trace.mark(.keyUp)
+        // The take's length stays on screen, frozen, while it transcribes and rewrites.
+        hudContext.takeSeconds = elapsed
+        stopMeter()
+        // Show "Transcribing" straight away: the post-roll below is a real wait, and an
+        // overlay still saying "Listening" after the key is up reads as a hang.
+        show(.transcribing)
+        // The last fraction of a second has been spoken but not yet delivered by the tap,
+        // so stopping on the key-up alone truncates the final word.
+        let turn = current
+        postRoll = Task { [weak self] in
+            guard let self else { return }
+            let samples = await capture.stopAfterPostRoll()
+            guard !Task.isCancelled, isCurrent(turn) else { return }
+            turn.trace.mark(.postRollDone)
+            finish(samples: samples, modifiers: modifiers)
+        }
+    }
+
+    func finish(samples: [Float], modifiers: GestureModifiers) {
         guard !samples.isEmpty else {
             hide(after: 0)
             return
@@ -519,29 +577,20 @@ final class DictationController {
         show(.transcribing)
 
         activeWork?.cancel()
+        let turn = current
         activeWork = Task { [weak self] in
             guard let self else { return }
-            await self.run(samples: samples, modifiers: modifiers)
+            await self.run(turn, samples: samples, modifiers: modifiers)
         }
     }
 
-    private func run(samples: [Float], modifiers: GestureModifiers) async {
-        // Snapshot both before the first suspension. `contextTask` and `capturedContext` are
-        // replaced by the next key-down, so reading them after transcription can hand this
-        // dictation the workspace of the one that superseded it.
-        let contextForThisRun = contextTask
-        let fallbackContext = capturedContext
-        // Snapshotted too: the next key-down replaces `startSource` while this run awaits.
-        let startedByTapForThisRun = startSource.isPalm
-        let pasteForThisRun = pasteRead
-        pasteRead = nil
-        let editForThisRun = editRead
-        editRead = nil
+    private func run(_ turn: DictationTurn, samples: [Float], modifiers: GestureModifiers) async {
         // Whatever this dictation did not use is ended, so no claude process outlives it.
-        defer { CLIPrespawner.shared.discard() }
+        defer { if isCurrent(turn) { CLIPrespawner.shared.discard() } }
         // Whatever was transcribed, kept so a failure after this point can still hand it back.
         var spokenForThisRun = ""
         do {
+            try checkCurrent(turn)
             // The streaming model runs alongside the capture purely to show words as they are
             // spoken. The final transcript comes from the batch model, deliberately.
             //
@@ -553,29 +602,33 @@ final class DictationController {
             let transcript: Transcript
             do {
                 transcript = try await KeyUpPath.transcribe(samples: samples, streaming: streaming, transcriber: transcriber) { stage in
-                    trace.mark(stage)
+                    turn.trace.mark(stage)
                 }
-            } catch TranscriberError.audioTooShort where pasteForThisRun != nil || editForThisRun != nil {
+            } catch TranscriberError.audioTooShort where turn.pasteRead != nil || turn.editRead != nil {
                 // A quick fn+V tap is a complete request with nothing said.
                 transcript = Transcript(text: "", confidence: 1, audioDuration: 0, processingTime: 0)
             }
-            trace.mark(.transcriptReady)
+            try checkCurrent(turn)
+            turn.trace.mark(.transcriptReady)
             spokenForThisRun = transcript.text
-            let context = await contextForThisRun?.value ?? fallbackContext
-            recordedIdentity = AppIdentity.make(context)
+            let context = await turn.contextTask?.value ?? turn.capturedContext
+            try checkCurrent(turn)
+            turn.recordedIdentity = AppIdentity.make(context)
             // The family's settings, then this app's own writing rule if it has one.
-            let destination = AppRules().apply(to: settings.apply(to: DestinationResolver.resolve(context)), for: recordedIdentity)
+            let destination = AppRules().apply(to: settings.apply(to: DestinationResolver.resolve(context)), for: turn.recordedIdentity)
             // From here the capsule names the destination ("into Claude Code"), not the app.
             hudContext.app = destination.displayName
 
-            if let editForThisRun {
-                let selection = await editForThisRun.value
+            if let editRead = turn.editRead {
+                let selection = await editRead.value
+                try checkCurrent(turn)
                 guard case let .text(selected) = selection else {
                     show(.failed(message: selection.message ?? "Nothing is selected."))
                     hide(after: HUDCopy.rescueDuration)
                     return
                 }
                 try await runSmartPaste(
+                    turn,
                     clip: .text(selected),
                     transcript: transcript,
                     destination: destination,
@@ -585,9 +638,10 @@ final class DictationController {
                 return
             }
 
-            if let pasteForThisRun {
+            if let pasteRead = turn.pasteRead {
                 try await runSmartPaste(
-                    clip: await pasteForThisRun.value,
+                    turn,
+                    clip: await pasteRead.value,
                     transcript: transcript,
                     destination: destination,
                     context: context
@@ -606,27 +660,33 @@ final class DictationController {
             if !modifiers.contains(.shift),
                SmartPaster.agentDestinations.contains(destination.id),
                let age = clipboardWatcher.imageAge(), age <= Self.freshScreenshot,
-               case let .image(data) = ClipboardReader.read() {
-                try await runFix(image: data, transcript: transcript, destination: destination, context: context, modifiers: modifiers)
-                return
+               case let clip = await usersClip() {
+                try checkCurrent(turn)
+                if case let .image(data) = clip {
+                    try await runFix(turn, image: data, transcript: transcript, destination: destination, context: context, modifiers: modifiers)
+                    return
+                }
             }
 
             let sends = SendLog()
             let (compiled, attempted) = try await compile(
+                turn,
                 transcript: transcript.text,
                 destination: destination,
                 context: context,
                 modifiers: modifiers,
                 sends: sends
             )
-            trace.mark(.compileDone)
+            try checkCurrent(turn)
+            turn.trace.mark(.compileDone)
 
-            if Self.needsPreview(destinationRequires: destination.requiresPreview, startedByTap: startedByTapForThisRun,
+            if Self.needsPreview(destinationRequires: destination.requiresPreview, startedByTap: turn.startSource.isPalm,
                                  technical: attempted == .technical) {
                 var levels = PreviewLevels()
                 levels.store(compiled, requested: attempted)
-                previewSignals = PreviewSignals(levelsTried: [attempted])
+                turn.previewSignals = PreviewSignals(levelsTried: [attempted])
                 pending = Pending(
+            turn: turn,
                     transcript: transcript,
                     compiled: compiled,
                     destination: destination,
@@ -637,11 +697,12 @@ final class DictationController {
                 )
                 monitor.setPreviewMode(true)
                 startPreviewTimeout()
-                trace.mark(.previewShown)
+                turn.trace.mark(.previewShown)
                 showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted, sent: sends.last))
-                Log.timing.info("Preview ready: \(self.trace.summary(), privacy: .public)")
+                Log.timing.info("Preview ready: \(turn.trace.summary(), privacy: .public)")
             } else {
                 try await insert(
+                    turn,
                     compiled,
                     transcript: transcript,
                     destination: destination,
@@ -650,12 +711,12 @@ final class DictationController {
                 )
             }
 
-        } catch where Self.isCancellation(error) {
+        } catch where Self.isCancellation(error) || !isCurrent(turn) {
             // Superseded by a newer dictation, which now owns the overlay. Touching it here
             // would hide the overlay of the recording that is still in progress.
         } catch {
             // The words were heard; a provider failing must not lose them.
-            report(error, rescuing: pasteForThisRun == nil ? spokenForThisRun : nil)
+            report(error, in: turn, rescuing: turn.pasteRead == nil ? spokenForThisRun : nil)
         }
     }
 
@@ -670,29 +731,40 @@ final class DictationController {
     }
 
     /// Transcribes a long recording the user cancelled, saves it as cancelled and copies it.
-    private func keepCancelled(_ samples: [Float]) {
+    func keepCancelled(_ samples: [Float]) {
         show(.transcribing)
         activeWork?.cancel()
+        let turn = current
         activeWork = Task { [weak self] in
             guard let self else { return }
             do {
-                let transcript = try await self.transcriber.transcribe(samples: samples, hints: .none)
+                // In a task of its own, because the speech model stops when it is cancelled and
+                // the next dictation cancels this one. The recording exists nowhere else.
+                let transcriber = self.transcriber
+                let transcript = try await Task {
+                    try await transcriber.transcribe(samples: samples, hints: .none)
+                }.value
                 guard !transcript.isEmpty else {
+                    guard isCurrent(turn), !Task.isCancelled else { return }
                     self.show(.cancelled)
                     self.hide(after: 0.8)
                     return
                 }
-                TextRescue.copy(transcript.text)
+                // Another dictation may have started since. This one still goes to history, but
+                // it was cancelled, so it does not take the clipboard from behind the new one.
                 self.record(
+                    turn,
                     transcript: transcript,
                     compiled: CompiledPrompt(text: transcript.text, level: .verbatim),
                     destination: .document,
                     status: .cancelled,
                     sends: SendLog()
                 )
+                guard isCurrent(turn), !Task.isCancelled else { return }
+                copyForUser(transcript.text)
                 self.show(.failed(message: HUDCopy.cancelledKept))
                 self.hide(after: HUDCopy.rescueDuration)
-            } catch where Self.isCancellation(error) {
+            } catch where Self.isCancellation(error) || !isCurrent(turn) {
             } catch {
                 self.show(.cancelled)
                 self.hide(after: 0.8)
@@ -719,16 +791,19 @@ final class DictationController {
     /// A screenshot read on this Mac, turned into a prompt for a coding agent. The rewrite model
     /// sees only what was said; the screenshot text is appended locally, redacted.
     private func runFix(
+        _ turn: DictationTurn,
         image: Data,
         transcript: Transcript,
         destination: Destination,
         context: FocusContext,
         modifiers: GestureModifiers
     ) async throws {
-        isScreenshotFix = true
+        try checkCurrent(turn)
+        turn.isScreenshotFix = true
         hudContext.mode = .fix
         show(.compiling(partial: "Reading the screenshot on this Mac…"))
         let read = try await ScreenshotOCR.read(image)
+        try checkCurrent(turn)
         guard !read.isEmpty || !transcript.isEmpty else {
             show(.failed(message: HUDCopy.noTextInImage))
             hide(after: HUDCopy.rescueDuration)
@@ -750,18 +825,20 @@ final class DictationController {
                 vocabulary: vocabulary.terms(for: context.workspace)
             ) { [weak self] partial in
                 Task { @MainActor in
-                    guard let self, case let .compiling(_, provider) = self.hud else { return }
+                    guard let self, self.isCurrent(turn), case let .compiling(_, provider) = self.hud else { return }
                     self.hud = .compiling(partial: partial, provider: provider)
                 }
             }
         }
-        trace.mark(.compileDone)
+        try checkCurrent(turn)
+        turn.trace.mark(.compileDone)
         result.requestJSON = sends.last?.requestJSON ?? result.requestJSON
 
         let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level,
                              choice: Self.fixWentTo(sends.last, planned: choice))
-        previewSignals = PreviewSignals()
+        turn.previewSignals = PreviewSignals()
         pending = Pending(
+            turn: turn,
             transcript: transcript,
             compiled: Self.compiledFix(fix),
             destination: destination,
@@ -771,7 +848,7 @@ final class DictationController {
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
-        trace.mark(.previewShown)
+        turn.trace.mark(.previewShown)
         showFix(fix, destination: destination)
     }
 
@@ -837,12 +914,14 @@ final class DictationController {
     /// The clipboard is the content and what was said is the instruction. Always previews:
     /// the text was not typed by the user, so they see it before it lands.
     private func runSmartPaste(
+        _ turn: DictationTurn,
         clip: ClipContent,
         transcript: Transcript,
         destination: Destination,
         context: FocusContext,
         purpose: SmartPasteRequest.Purpose = .paste
     ) async throws {
+        try checkCurrent(turn)
         let text: String
         switch clip {
         case let .text(value):
@@ -851,11 +930,12 @@ final class DictationController {
             // A screenshot into a coding agent becomes a bug prompt. Anywhere else, its text
             // is the clip.
             if SmartPaster.agentDestinations.contains(destination.id) {
-                try await runFix(image: data, transcript: transcript, destination: destination, context: context, modifiers: [])
+                try await runFix(turn, image: data, transcript: transcript, destination: destination, context: context, modifiers: [])
                 return
             }
             show(.compiling(partial: "Reading the screenshot on this Mac…"))
             let read = try await ScreenshotOCR.read(data)
+            try checkCurrent(turn)
             guard !read.isEmpty else {
                 show(.failed(message: HUDCopy.noTextInImage))
                 hide(after: HUDCopy.rescueDuration)
@@ -887,10 +967,12 @@ final class DictationController {
         do {
             result = try await paster.paste(request) { [weak self] partial in
                 Task { @MainActor in
-                    guard let self, case let .compiling(_, provider) = self.hud else { return }
+                    guard let self, self.isCurrent(turn), case let .compiling(_, provider) = self.hud else { return }
                     self.hud = .compiling(partial: partial, provider: provider)
                 }
             }
+        } catch where !isCurrent(turn) {
+            throw CancellationError()
         } catch let error as SmartPasteError {
             show(.failed(message: error.localizedDescription))
             hide(after: HUDCopy.rescueDuration)
@@ -909,11 +991,13 @@ final class DictationController {
             // than a blank or a vanished overlay.
             result = paster.unchanged(request, note: HUDCopy.providerFailed(paster.provider, reason: reason), afterFailing: error)
         }
-        trace.mark(.compileDone)
+        try checkCurrent(turn)
+        turn.trace.mark(.compileDone)
 
         let paste = PastePreview(result: result, showingAsCopied: false, purpose: purpose)
-        previewSignals = PreviewSignals()
+        turn.previewSignals = PreviewSignals()
         pending = Pending(
+            turn: turn,
             transcript: transcript,
             compiled: CompiledPrompt(text: result.insertText, level: .medium, requestJSON: result.requestJSON),
             destination: destination,
@@ -923,7 +1007,7 @@ final class DictationController {
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
-        trace.mark(.previewShown)
+        turn.trace.mark(.previewShown)
         showPaste(paste, destination: destination, heard: transcript.text)
     }
 
@@ -970,6 +1054,7 @@ final class DictationController {
 
     /// Runs the compiler, streaming partial text into the overlay as it arrives.
     private func compile(
+        _ turn: DictationTurn,
         transcript: String,
         destination: Destination,
         context: FocusContext,
@@ -995,6 +1080,7 @@ final class DictationController {
         let choice = RoutingGenerator.choice(policy: ProviderSettings.live(), level: decision.level, transcript: decision.transcript)
         show(.compiling(partial: "", provider: HUDCopy.providerLabel(choice)))
         let compiled = try await runCompiler(
+            turn,
             transcript: decision.transcript,
             level: decision.level,
             destination: destination,
@@ -1051,6 +1137,7 @@ final class DictationController {
 
     /// One compiler call with its deltas wired to the overlay.
     private func runCompiler(
+        _ turn: DictationTurn,
         transcript: String,
         level: EditLevel,
         destination: Destination,
@@ -1073,40 +1160,60 @@ final class DictationController {
                 )
             ) { [weak self] partial in
                 Task { @MainActor in
-                    guard let self, case let .compiling(_, provider) = self.hud else { return }
+                    guard let self, self.isCurrent(turn), case let .compiling(_, provider) = self.hud else { return }
                     self.hud = .compiling(partial: partial, provider: provider)
-                    if self.trace.offset(of: .compileFirstToken) == nil {
-                        self.trace.mark(.compileFirstToken)
+                    if turn.trace.offset(of: .compileFirstToken) == nil {
+                        turn.trace.mark(.compileFirstToken)
                     }
                 }
             }
         }
     }
 
+    /// The user switched apps between speaking and the insert.
+    private struct FocusMoved: Error {
+        let from: String
+        let to: String
+    }
+
     private func insert(
+        _ turn: DictationTurn,
         _ compiled: CompiledPrompt,
         transcript: Transcript,
         destination: Destination,
         sends: SendLog,
         intendedFor bundleIdentifier: String? = nil,
-        paste: PastePreview? = nil
+        paste: PastePreview? = nil,
+        accepted: Bool = false
     ) async throws {
-        // The text was shaped for one particular app. A compile takes seconds, and the user is
-        // free to switch windows while it runs, so paste only where the dictation was aimed.
-        // Without this, dictating into Slack and then switching to a terminal put the message
-        // into the shell.
-        if let intended = bundleIdentifier,
-           let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-           front != intended {
-            Log.insert.info("Focus moved from \(intended, privacy: .public) to \(front, privacy: .public); not inserting")
+        do {
+            try await inserter.insert(compiled.text, strategy: destination.strategy, confirm: { [weak self] in
+                // Asked again at the last moment. Return pressed on the card is the user's word
+                // that this goes in; without it, a dictation that was replaced stays out.
+                if !accepted { try self?.checkCurrent(turn) }
+                // The text was shaped for one particular app. A compile takes seconds, and the
+                // user is free to switch windows while it runs, so paste only where the dictation
+                // was aimed. Without this, dictating into Slack and then switching to a terminal
+                // put the message into the shell.
+                if let intended = bundleIdentifier,
+                   let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                   front != intended {
+                    throw FocusMoved(from: intended, to: front)
+                }
+            }, onPosted: { turn.trace.mark(.pasted) })
+        } catch let moved as FocusMoved {
+            Log.insert.info("Focus moved from \(moved.from, privacy: .public) to \(moved.to, privacy: .public); not inserting")
             // A dictation is handed back on the clipboard. A Smart Paste is not: the user's
             // own clip is still there, and replacing it would lose the thing they copied.
             // A dictation or an edit hands its text back. A Smart Paste leaves the user's clip.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { TextRescue.copy(compiled.text) }
-            show(.failed(message: HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip)))
-            hide(after: HUDCopy.rescueDuration)
+            if !keepsClip { copyForUser(compiled.text) }
+            if isCurrent(turn) {
+                show(.failed(message: HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip)))
+                hide(after: HUDCopy.rescueDuration)
+            }
             record(
+                turn,
                 transcript: transcript,
                 compiled: compiled,
                 destination: destination,
@@ -1115,36 +1222,44 @@ final class DictationController {
                 paste: paste
             )
             return
-        }
-        inserter.onChordPosted = { [weak self] in self?.trace.mark(.pasted) }
-        do {
-            try await inserter.insert(compiled.text, strategy: destination.strategy)
         } catch let error as InsertionError {
-            if case .secureInputActive = error { throw error }
+            if case .secureInputActive = error {
+                // The words are on the clipboard, and the overlay says so unless another
+                // dictation has it. Only then are they saved: beside a password field they may
+                // be private, so nothing more is kept than it takes not to lose them.
+                if !isCurrent(turn) {
+                    record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
+                }
+                throw error
+            }
             // The paste itself failed. Hand the text back rather than losing it.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { TextRescue.copy(compiled.text) }
-            show(.failed(message: HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip)))
-            hide(after: HUDCopy.rescueDuration)
-            record(transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
+            if !keepsClip { copyForUser(compiled.text) }
+            if isCurrent(turn) {
+                show(.failed(message: HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip)))
+                hide(after: HUDCopy.rescueDuration)
+            }
+            record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             return
         }
-        trace.mark(.inserted)
-        show(.inserted(into: destination.displayName, pasted: paste.map { !$0.isEdit } ?? false, landing: Landing(destinationID: destination.id)))
-        hide(after: 1.0)
-        record(transcript: transcript, compiled: compiled, destination: destination, status: .inserted, sends: sends, paste: paste)
-        lastInsert = (id: trace.id.uuidString, bundle: bundleIdentifier, at: Date())
-        Log.timing.info("Dictation timings: \(self.trace.summary(), privacy: .public)")
+        turn.trace.mark(.inserted)
+        if isCurrent(turn) {
+            show(.inserted(into: destination.displayName, pasted: paste.map { !$0.isEdit } ?? false, landing: Landing(destinationID: destination.id)))
+            hide(after: 1.0)
+        }
+        record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .inserted, sends: sends, paste: paste)
+        lastInsert = (id: turn.trace.id.uuidString, bundle: bundleIdentifier, at: Date())
+        Log.timing.info("Dictation timings: \(turn.trace.summary(), privacy: .public)")
     }
 
     // MARK: Preview keys
 
-    private func handlePreview(_ key: PreviewKey) {
+    func handlePreview(_ key: PreviewKey) {
         guard let pending else {
             monitor.setPreviewMode(false)
             return
         }
-        previewSignals.noteKey(key)
+        pending.turn.previewSignals.noteKey(key)
         switch key {
         case .insert:
             clearPending()
@@ -1161,15 +1276,17 @@ final class DictationController {
                 guard let self else { return }
                 do {
                     try await self.insert(
+                        pending.turn,
                         pending.compiled,
                         transcript: pending.transcript,
                         destination: pending.destination,
                         sends: pending.sends,
                         intendedFor: pending.bundleIdentifier,
-                        paste: pending.paste
+                        paste: pending.paste,
+                        accepted: true
                     )
                 } catch {
-                    self.report(error)
+                    self.report(error, in: pending.turn)
                 }
             }
 
@@ -1203,6 +1320,7 @@ final class DictationController {
         case .cancel:
             clearPending()
             record(
+                pending.turn,
                 transcript: pending.transcript,
                 compiled: pending.compiled,
                 destination: pending.destination,
@@ -1253,7 +1371,7 @@ final class DictationController {
     /// Recompiles the same transcript at a different level, so a wrong guess costs one key
     /// rather than another recording.
     private func recompile(_ pending: Pending, at level: EditLevel) {
-        previewSignals.noteLevel(level)
+        pending.turn.previewSignals.noteLevel(level)
         let source = LevelHeuristic.source(for: level, transcript: pending.transcript.text)
         stopRewrite()
         // Already compiled at this level: instant, nothing sent again.
@@ -1282,10 +1400,11 @@ final class DictationController {
                     compiled = CompiledPrompt(text: source, level: .verbatim)
                 } else {
                     compiled = try await self.runCompiler(
+                        pending.turn,
                         transcript: source,
                         level: level,
                         destination: pending.destination,
-                        workspace: self.capturedContext.workspace,
+                        workspace: pending.turn.capturedContext.workspace,
                         sends: pending.sends
                     )
                 }
@@ -1308,7 +1427,7 @@ final class DictationController {
             } catch where Self.isCancellation(error) {
                 // Superseded by another key press.
             } catch {
-                self.report(error, rescuing: pending.transcript.text)
+                self.report(error, in: pending.turn, rescuing: pending.transcript.text)
             }
         }
     }
@@ -1333,7 +1452,7 @@ final class DictationController {
             Log.app.info("Preview expired without an answer; releasing the preview keys")
             self.clearPending()
             let keepsClip = pending.paste.map { !$0.isEdit } ?? false
-            if !keepsClip { TextRescue.copy(pending.compiled.text) }
+            if !keepsClip { copyForUser(pending.compiled.text) }
             self.show(.failed(message: HUDCopy.previewExpired(isPaste: keepsClip)))
             self.hide(after: HUDCopy.rescueDuration)
         }
@@ -1358,12 +1477,17 @@ final class DictationController {
         return false
     }
 
-    private func report(_ error: any Error, rescuing words: String? = nil) {
+    private func report(_ error: any Error, in turn: DictationTurn, rescuing words: String? = nil) {
+        guard isCurrent(turn) else {
+            // The overlay belongs to a newer dictation.
+            Log.app.error("An earlier dictation failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         var message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
         if let words, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !(error is InsertionError) {
-            TextRescue.copy(words)
+            copyForUser(words)
             message = HUDCopy.failedWithWordsCopied(message)
         } else {
             message = HUDCopy.sentence(message)
@@ -1410,6 +1534,7 @@ final class DictationController {
     }
 
     private func record(
+        _ turn: DictationTurn,
         transcript: Transcript,
         compiled: CompiledPrompt,
         destination: Destination,
@@ -1418,37 +1543,37 @@ final class DictationController {
         paste: PastePreview? = nil
     ) {
         let sent = sends.close()
-        guard let queue = Database.queue else { return }
+        guard let queue = history ?? Database.queue else { return }
         // A Smart Paste writes its own row: what went into the field may hold a secret the
         // user copied, put back on this Mac, and history must never keep that.
         var record = paste?.historyResult.record(
-            id: trace.id.uuidString,
+            id: turn.trace.id.uuidString,
             instruction: transcript.text,
             destination: destination,
             status: status,
             purpose: paste?.purpose ?? .paste
         ) ?? Self.historyRow(
-            id: trace.id.uuidString,
+            id: turn.trace.id.uuidString,
             said: transcript.text,
             compiled: compiled,
             destination: destination,
             status: status,
             sent: sent
         )
-        record.app = listeningApp
-        record.bundleId = recordedIdentity.bundleID
-        record.urlHost = recordedIdentity.host
+        record.app = turn.listeningApp
+        record.bundleId = turn.recordedIdentity.bundleID
+        record.urlHost = turn.recordedIdentity.host
         record.mode = (paste.map { $0.isEdit ? DictationMode.edit : .smartPaste }
-            ?? (isScreenshotFix ? .screenshotFix : .dictate)).rawValue
-        record.firstAction = previewSignals.firstAction
-        record.levelsTried = previewSignals.levelsText(including: compiled.level)
+            ?? (turn.isScreenshotFix ? .screenshotFix : .dictate)).rawValue
+        record.firstAction = turn.previewSignals.firstAction
+        record.levelsTried = turn.previewSignals.levelsText(including: compiled.level)
         record.insertedLevel = status == .inserted ? compiled.level.rawValue : nil
-        record.provenance = DictationRecord.provenance(isEdit: paste?.isEdit ?? false, isPaste: paste != nil, isScreenshot: isScreenshotFix)
-        record.startSource = startSource.rawValue
+        record.provenance = DictationRecord.provenance(isEdit: paste?.isEdit ?? false, isPaste: paste != nil, isScreenshot: turn.isScreenshotFix)
+        record.startSource = turn.startSource.rawValue
         // Each row is written once; the signals that follow it are counted onto it.
-        previewSignals = PreviewSignals()
+        turn.previewSignals = PreviewSignals()
         let saved = record
-        let timings = StageTimingRecord.rows(for: trace, dictationId: record.id)
+        let timings = StageTimingRecord.rows(for: turn.trace, dictationId: record.id)
         Task.detached {
             do {
                 try await queue.write { db in
@@ -1464,7 +1589,7 @@ final class DictationController {
     // MARK: Overlay
 
     private var elapsed: TimeInterval {
-        startedAt.map { Date().timeIntervalSince($0) } ?? 0
+        current.startedAt.map { Date().timeIntervalSince($0) } ?? 0
     }
 
     private func showPreview(_ model: PreviewHUD) {
@@ -1477,6 +1602,7 @@ final class DictationController {
             HUDAnnouncement.post(words)
         }
         hud = state
+        guard showsOverlay else { return }
         if panel == nil {
             panel = HUDPanel { [selfBox] in
                 HUDHost(box: selfBox)
@@ -1493,14 +1619,14 @@ final class DictationController {
     private func revealListening() {
         revealTask?.cancel()
         guard currentTrigger.isShortcutModifier else {
-            show(.listening(level: 0, seconds: 0, locked: false, app: listeningApp))
+            show(.listening(level: 0, seconds: 0, locked: false, app: current.listeningApp))
             startMeter()
             return
         }
         revealTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled, let self, monitor.isRecording else { return }
-            show(.listening(level: 0, seconds: 0, locked: false, app: listeningApp))
+            show(.listening(level: 0, seconds: 0, locked: false, app: current.listeningApp))
             startMeter()
         }
     }
@@ -1529,9 +1655,9 @@ final class DictationController {
                     level: self.capture.currentLevel,
                     seconds: self.elapsed,
                     locked: locked,
-                    partial: self.livePartial,
-                    mode: self.pasteRead != nil ? .paste : self.editRead != nil ? .edit : .dictate,
-                    app: self.listeningApp
+                    partial: self.current.livePartial,
+                    mode: self.current.pasteRead != nil ? .paste : self.current.editRead != nil ? .edit : .dictate,
+                    app: self.current.listeningApp
                 )
                 // Hands-free stops itself once the room goes quiet.
                 if HandsFreeSettings.shouldStop(locked: locked, silenceSeconds: self.capture.silenceSeconds, limit: self.silenceLimit) {
@@ -1542,7 +1668,7 @@ final class DictationController {
                 if !self.heardSpeech, TapSessionGuard.heardSpeech(elapsed: self.elapsed, silenceSeconds: self.capture.silenceSeconds) {
                     self.heardSpeech = true
                 }
-                switch TapSessionGuard.verdict(startedByTap: self.startSource.isPalm, elapsed: self.elapsed,
+                switch TapSessionGuard.verdict(startedByTap: self.current.startSource.isPalm, elapsed: self.elapsed,
                                                silenceSeconds: self.capture.silenceSeconds, heardSpeech: self.heardSpeech,
                                                silenceLimit: self.silenceLimit) {
                 case .keep:

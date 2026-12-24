@@ -169,7 +169,12 @@ final class AudioCapture {
         }
 
         try startEngineIfNeeded()
+        beginAccumulating()
+        Log.audio.info("Capture started with \(self.preRollSampleCount, privacy: .public) samples of pre-roll")
+    }
 
+    /// The half of `start` that needs no microphone, so tests can feed samples in themselves.
+    func beginAccumulating() {
         state.withLock { state in
             state.captured = state.ring.snapshot()
             // Reserve up front so appending on the audio thread is a memcpy rather than an
@@ -181,7 +186,10 @@ final class AudioCapture {
             state.silenceSeconds = 0
             state.drainedCount = 0
         }
-        Log.audio.info("Capture started with \(self.preRollSampleCount, privacy: .public) samples of pre-roll")
+    }
+
+    var isCapturing: Bool {
+        state.withLock { $0.isCapturing }
     }
 
     private var preRollSampleCount: Int {
@@ -232,10 +240,14 @@ final class AudioCapture {
     /// Stops accumulating and returns the captured samples at 16 kHz mono, once the audio
     /// already spoken has arrived: typically one or two tap buffers, about 20 to 45 ms, rather
     /// than a fixed 120 ms.
+    ///
+    /// Cancelled when another dictation starts first. The capture is then that one's, so it is
+    /// left running and nothing is returned.
     func stopAfterPostRoll() async -> [Float] {
         let keyUp = mach_absolute_time()
         let started = ContinuousClock.now
         while true {
+            guard !Task.isCancelled else { return [] }
             let waited = Trace.milliseconds(ContinuousClock.now - started) / 1000
             let lastEnd = state.withLock { $0.lastBufferEnd }
             if Self.postRollComplete(lastBufferEnd: lastEnd, keyUp: keyUp, waited: waited) { break }
@@ -252,6 +264,9 @@ final class AudioCapture {
             state.isCapturing = false
             let captured = state.captured
             state.captured = []
+            // These words are this dictation's. Left here they would be the pre-roll of the next
+            // one if it starts within a second, and be typed twice.
+            state.ring.removeAll()
             return captured
         }
         scheduleLingerStop()
@@ -259,11 +274,13 @@ final class AudioCapture {
         return samples
     }
 
-    /// Stops and throws the audio away.
-    func discard() {
+    /// Stops and throws the audio away. After the first press of a double tap the last second is
+    /// kept as the lead-in of the second press, because the user may already be talking.
+    func discard(keepsLeadIn: Bool = false) {
         state.withLock { state in
             state.isCapturing = false
             state.captured = []
+            if !keepsLeadIn { state.ring.removeAll() }
         }
         scheduleLingerStop()
     }
@@ -409,8 +426,11 @@ final class AudioCapture {
         for sample in samples {
             peak = max(peak, abs(sample))
         }
-        let seconds = Double(frames) / target.sampleRate
+        accept(samples, seconds: Double(frames) / target.sampleRate, peak: peak, bufferEnd: bufferEnd)
+    }
 
+    /// Files one converted buffer. Internal so tests can stand in for the microphone.
+    nonisolated func accept(_ samples: UnsafeBufferPointer<Float>, seconds: TimeInterval, peak: Float, bufferEnd: UInt64?) {
         state.withLock { state in
             state.level = peak
             if let bufferEnd { state.lastBufferEnd = bufferEnd }

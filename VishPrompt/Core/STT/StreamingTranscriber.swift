@@ -36,6 +36,8 @@ actor StreamingTranscriber {
     private var manager: (any StreamingAsrManager)?
     private var loadTask: Task<any StreamingAsrManager, Error>?
     private var session: Task<Void, Never>?
+    /// Counts calls to `begin`, so one held up by the model loading can tell it was replaced.
+    private var begun = 0
     private var idleUnload: Task<Void, Never>?
 
     /// The format the samples arrive in, matching `AudioCapture`'s converter output.
@@ -92,9 +94,17 @@ actor StreamingTranscriber {
     ) async throws {
         idleUnload?.cancel()
         idleUnload = nil
+        begun += 1
+        let mine = begun
+        // A dictation replaced just after its key-up never reached `stop()`.
+        session?.cancel()
+        session = nil
         let manager = try await prepare()
+        guard mine == begun else { return }
         try await manager.reset()
+        guard mine == begun else { return }
         await manager.setPartialTranscriptCallback(onPartial)
+        guard mine == begun else { return }
 
         session?.cancel()
         session = Task { [weak self] in
