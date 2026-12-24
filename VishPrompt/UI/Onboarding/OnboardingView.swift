@@ -269,7 +269,7 @@ struct OnboardingView: View {
         Task {
             defer { pasteInFlight = false }
             do {
-                try await Inserter().insert(Self.pasteMarker, strategy: .paste)
+                try await Inserter().paste(Self.pasteMarker, into: ProcessInfo.processInfo.processIdentifier)
                 pasteMessage = pasteTarget.contains(Self.pasteMarker)
                     ? "Insertion works, and your clipboard was restored."
                     : "Nothing arrived. Give the field above focus, then try again."

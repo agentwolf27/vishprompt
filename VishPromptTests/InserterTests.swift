@@ -54,6 +54,86 @@ final class InserterTests: XCTestCase {
         XCTAssertFalse(poster.chords.contains { Self.returnKeys.contains($0.key) })
     }
 
+    /// "Paste again", the menu bar and the setup window each have an inserter of their own. Without
+    /// one queue for them all, the second takes the first one's words for the user's own copy.
+    func testAPasteWaitsForOneStartedElsewhere() async throws {
+        pasteboard.setString("the user's own copy", forType: .string)
+        var beforeSecond: String?
+        let first = inserter(), second = inserter()
+        let a = Task { try await first.insert("dictated words", strategy: .paste) }
+        while poster.chords.isEmpty { await Task.yield() }
+        let b = Task {
+            try await second.insert("pasted again", strategy: .paste, confirm: { [pasteboard] in
+                beforeSecond = pasteboard?.string(forType: .string)
+            })
+        }
+        try await a.value
+        try await b.value
+
+        XCTAssertEqual(beforeSecond, "the user's own copy", "the second starts once the first has given the clipboard back")
+        XCTAssertEqual(poster.chords.count, 2)
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+    }
+
+    /// Reading a selection sends ⌘C and puts the clipboard back, so it takes its turn too.
+    func testReadingASelectionWaitsForAPaste() async throws {
+        pasteboard.setString("the user's own copy", forType: .string)
+        let app = SelectionReaderTests.FakeApp(pasteboard: pasteboard, copies: "the selected text")
+        let reader = SelectionReader(pasteboard: pasteboard, poster: app, isSecureInput: { false },
+                                     accessibilitySelection: { nil }, copyTimeout: .milliseconds(100))
+        let inserter = inserter()
+        let paste = Task { try await inserter.insert("dictated words", strategy: .paste) }
+        while poster.chords.isEmpty { await Task.yield() }
+        let selection = await reader.read()
+        try await paste.value
+
+        XCTAssertEqual(selection, .text("the selected text"))
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+    }
+
+    func testAPasteWaitsForASelectionBeingRead() async throws {
+        pasteboard.setString("the user's own copy", forType: .string)
+        let app = SelectionReaderTests.FakeApp(pasteboard: pasteboard, copies: "the selected text")
+        app.delay = .milliseconds(60)
+        var pastedMeanwhile = 0
+        app.onAnswer = { [poster] in pastedMeanwhile = poster?.chords.count ?? -1 }
+        let reader = SelectionReader(pasteboard: pasteboard, poster: app, isSecureInput: { false },
+                                     accessibilitySelection: { nil }, copyTimeout: .milliseconds(200))
+        let read = Task { await reader.read() }
+        while app.chords.isEmpty { await Task.yield() }
+        try await inserter().insert("dictated words", strategy: .paste)
+        let selection = await read.value
+
+        XCTAssertEqual(selection, .text("the selected text"))
+        XCTAssertEqual(pastedMeanwhile, 0, "nothing is pasted while the selection is being read")
+        XCTAssertEqual(poster.chords.count, 1)
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+    }
+
+    /// The wait for another paste is long enough to switch apps in.
+    func testPastingAgainNeverLandsInAnAppThatCameForwardMeanwhile() async throws {
+        pasteboard.setString("the user's own copy", forType: .string)
+        var front: pid_t = 100
+        let again = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster, isTrusted: { true },
+                             isSecureInput: { false }, modifiersHeld: { [] }, frontApp: { front })
+        let first = Task { try await inserter().insert("dictated words", strategy: .paste) }
+        while poster.chords.isEmpty { await Task.yield() }
+        let second = Task { try await again.paste("pasted again", into: 100) }
+        front = 200
+        try await first.value
+        do {
+            try await second.value
+            XCTFail("expected appChanged")
+        } catch {
+            XCTAssertEqual((error as? InsertionError).map { "\($0)" }, "appChanged")
+        }
+        XCTAssertEqual(poster.chords.count, 1)
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+
+        try await again.paste("pasted again", into: 200)
+        XCTAssertEqual(poster.chords.count, 2)
+    }
+
     func testSecureInputLeavesAMarkedEntryAndPostsNothing() async {
         do {
             try await inserter(secure: true).insert("a secret the user copied", strategy: .paste)

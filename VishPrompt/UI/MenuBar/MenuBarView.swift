@@ -74,7 +74,12 @@ enum MenuModel {
         guard let text = lastDictation() else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
-            try? await Inserter().insert(text, strategy: .paste)
+            let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            do {
+                try await Inserter().paste(text, into: app)
+            } catch {
+                Log.insert.error("Could not paste the last dictation: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 }

@@ -80,7 +80,7 @@ final class HistoryReuse {
                 return
             }
             do {
-                try await Inserter().insert(text, strategy: .paste)
+                try await Inserter().paste(text, into: target.processIdentifier)
                 show(.pasted(app: name))
                 if let id { onSignal?(.pastedAgain(id: id)) }
             } catch {
