@@ -36,8 +36,11 @@ actor StreamingTranscriber {
     private var manager: (any StreamingAsrManager)?
     private var loadTask: Task<any StreamingAsrManager, Error>?
     private var session: Task<Void, Never>?
-    /// Counts calls to `begin`, so one held up by the model loading can tell it was replaced.
+    /// The newest dictation begun and the newest one ended. Dictations are numbered in the order
+    /// they start, and `begin` and `stop` can arrive here in any order: a very short press ends
+    /// before the model has loaded, and may end before its `begin` has even run.
     private var begun = 0
+    private var ended = 0
     private var idleUnload: Task<Void, Never>?
 
     /// The format the samples arrive in, matching `AudioCapture`'s converter output.
@@ -50,15 +53,23 @@ actor StreamingTranscriber {
 
     var isLoaded: Bool { manager != nil }
 
+    private let makeManager: @Sendable () -> any StreamingAsrManager
+
+    /// Tests pass a stand-in for the model. Optional rather than a closure default: see the
+    /// compiler crash noted in `DictationController.init`.
+    init(makeManager: (@Sendable () -> any StreamingAsrManager)? = nil) {
+        self.makeManager = makeManager ?? { Self.variant.createManager() }
+    }
+
     /// Downloads and loads the streaming model. Safe to call repeatedly.
     @discardableResult
     func prepare() async throws -> any StreamingAsrManager {
         if let manager { return manager }
         if let loadTask { return try await loadTask.value }
 
-        let task = Task<any StreamingAsrManager, Error> {
+        let task = Task<any StreamingAsrManager, Error> { [makeManager] in
             let started = ContinuousClock.now
-            let manager = Self.variant.createManager()
+            let manager = makeManager()
             try await manager.loadModels()
             let elapsed = Trace.milliseconds(ContinuousClock.now - started) / 1000
             Log.stt.info("Streaming model ready in \(String(format: "%.1f", elapsed), privacy: .public)s")
@@ -76,35 +87,37 @@ actor StreamingTranscriber {
         }
     }
 
-    /// Starts consuming audio from `capture` until `finish()` is called.
+    /// Starts consuming audio from `capture` until `stop` is called for the same dictation.
     ///
     /// `onPartial` fires on the main actor with the transcript so far.
     func begin(
+        _ dictation: Int,
         draining capture: AudioCapture,
         onPartial: @escaping @Sendable (String) -> Void
     ) async throws {
-        try await begin(drainingSamples: { capture.drainNewSamples() }, onPartial: onPartial)
+        try await begin(dictation, drainingSamples: { capture.drainNewSamples() }, onPartial: onPartial)
     }
 
     /// Starts consuming audio from any source of 16 kHz mono samples. The latency harness
     /// feeds synthesised speech through here, at the pace it would be spoken.
     func begin(
+        _ dictation: Int,
         drainingSamples source: @escaping @Sendable () -> [Float],
         onPartial: @escaping @Sendable (String) -> Void
     ) async throws {
+        // Its key already came up, or a newer dictation has started: nothing to listen to.
+        guard dictation > ended, dictation >= begun else { return }
+        begun = dictation
         idleUnload?.cancel()
         idleUnload = nil
-        begun += 1
-        let mine = begun
-        // A dictation replaced just after its key-up never reached `stop()`.
         session?.cancel()
         session = nil
         let manager = try await prepare()
-        guard mine == begun else { return }
+        guard isWanted(dictation) else { return }
         try await manager.reset()
-        guard mine == begun else { return }
+        guard isWanted(dictation) else { return }
         await manager.setPartialTranscriptCallback(onPartial)
-        guard mine == begun else { return }
+        guard isWanted(dictation) else { return }
 
         session?.cancel()
         session = Task { [weak self] in
@@ -115,6 +128,9 @@ actor StreamingTranscriber {
             }
         }
     }
+
+    /// Whether a dictation is still the one being spoken.
+    private func isWanted(_ dictation: Int) -> Bool { dictation == begun && dictation > ended }
 
     /// Hands whatever has been captured since the last pass to the model.
     private func feed(from source: @Sendable () -> [Float], into manager: any StreamingAsrManager) async {
@@ -165,24 +181,23 @@ actor StreamingTranscriber {
         return buffer
     }
 
-    /// Stops consuming audio and clears the session.
+    /// Stops consuming audio for a dictation and clears its session.
     ///
     /// No transcript is taken from here. The streaming model exists to show words while the user
     /// is speaking; the text that gets used comes from the more accurate batch model, which is
     /// fast enough that there is nothing to gain by preferring the streamed version.
-    func stop() async {
+    ///
+    /// Works in any order with `begin`: a dictation stopped while its model loads, or before its
+    /// `begin` ran, is never listened to, and stopping an older one leaves a newer one alone.
+    func stop(_ dictation: Int) async {
+        ended = max(ended, dictation)
+        guard dictation >= begun else { return }
         session?.cancel()
         session = nil
+        // Scheduled before the wait below: a dictation that begins during it cancels this, and
+        // must not find it scheduled again afterwards.
+        if manager != nil || loadTask != nil { scheduleUnload() }
         try? await manager?.reset()
-        scheduleUnload()
-    }
-
-    /// Abandons the session without producing a transcript.
-    func cancel() async {
-        session?.cancel()
-        session = nil
-        try? await manager?.reset()
-        scheduleUnload()
     }
 
     /// Releases the model once the user has stopped dictating for a while.

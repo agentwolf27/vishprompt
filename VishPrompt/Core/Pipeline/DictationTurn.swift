@@ -8,6 +8,14 @@ import Foundation
 /// that is `DictationController.current` may touch the overlay.
 @MainActor
 final class DictationTurn {
+    private static var started = 0
+    /// Counts up, so the live preview can tell which of two dictations is the newer.
+    let number: Int
+    init() {
+        Self.started += 1
+        number = Self.started
+    }
+
     var trace = Trace()
     var startedAt: Date?
     /// What started it, for the history row and the log.

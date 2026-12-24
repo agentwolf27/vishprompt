@@ -48,7 +48,7 @@ final class DictationController {
     @ObservationIgnored private let selfBox: ControllerBox
 
     /// The dictation the overlay belongs to. Replaced at every key-down.
-    @ObservationIgnored private var current = DictationTurn()
+    @ObservationIgnored private(set) var current = DictationTurn()
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
     @ObservationIgnored private var activeWork: Task<Void, Never>?
@@ -56,7 +56,7 @@ final class DictationController {
     @ObservationIgnored private var postRoll: Task<Void, Never>?
     @ObservationIgnored private var previewTimeout: Task<Void, Never>?
     @ObservationIgnored private let vocabulary = VocabularyCache()
-    @ObservationIgnored private let streaming = StreamingTranscriber()
+    @ObservationIgnored private let streaming: StreamingTranscriber
     @ObservationIgnored private var triggerHealth = TriggerHealth()
     @ObservationIgnored private var currentTrigger: TriggerKey
     /// Set when the trigger looks like it is firing while the user types, for the setup window.
@@ -153,6 +153,8 @@ final class DictationController {
     @MainActor
     struct Surroundings {
         var capture = AudioCapture()
+        /// Shows the words while they are spoken.
+        var streaming = StreamingTranscriber()
         /// Nil means the app's own history.
         var history: DatabaseQueue?
         var copyForUser: @MainActor (String) -> Void = { TextRescue.copy($0) }
@@ -171,6 +173,7 @@ final class DictationController {
     ) {
         let surroundings = surroundings ?? Surroundings()
         self.capture = surroundings.capture
+        self.streaming = surroundings.streaming
         self.history = surroundings.history
         self.copyForUser = surroundings.copyForUser
         self.showsOverlay = surroundings.showsOverlay
@@ -391,7 +394,7 @@ final class DictationController {
                 let samples = capture.stop()
                 stopMeter()
                 current.livePartial = ""
-                Task { [streaming] in await streaming.cancel() }
+                stopPreview(current)
                 clearPending()
                 current.pasteRead = nil
                 current.editRead = nil
@@ -402,7 +405,7 @@ final class DictationController {
             capture.discard(keepsLeadIn: reason == .tooShort)
             stopMeter()
             current.livePartial = ""
-            Task { [streaming] in await streaming.cancel() }
+            stopPreview(current)
             clearPending()
             switch reason {
             case .tooShort:
@@ -446,6 +449,8 @@ final class DictationController {
         postRoll?.cancel()
         postRoll = nil
         if capture.isCapturing { capture.discard() }
+        // If the microphone then fails to start, no new preview replaces the old one.
+        stopPreview(current)
         current.contextTask?.cancel()
         clearPending()
         lastError = nil
@@ -523,27 +528,33 @@ final class DictationController {
             try capture.start()
             current.trace.mark(.captureStarted)
             revealListening()
-            // Transcribe while the user is still talking, so the words are already decoded when
-            // the key comes up rather than the whole utterance waiting until then.
-            let turn = current
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    try await streaming.begin(draining: capture) { partial in
-                        Task { @MainActor in turn.livePartial = partial }
-                    }
-                } catch {
-                    // The batch transcriber still runs at key-up, so this only costs the live
-                    // preview.
-                    Log.stt.error("Streaming session failed to start: \(error.localizedDescription, privacy: .public)")
-                }
-            }
+            startPreview(current)
         } catch {
             lastError = error.localizedDescription
             show(.failed(message: error.localizedDescription))
             hide(after: 2.5)
             Log.audio.error("Capture failed to start: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Transcribes while the user is still talking, to show the words as they are spoken.
+    func startPreview(_ turn: DictationTurn) {
+        Task { [streaming, capture] in
+            do {
+                try await streaming.begin(turn.number, draining: capture) { partial in
+                    Task { @MainActor in turn.livePartial = partial }
+                }
+            } catch {
+                // The batch transcriber still runs at key-up, so this only costs the live
+                // preview.
+                Log.stt.error("Streaming session failed to start: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// The recording is over without a transcript, so nothing more is listened to for it.
+    private func stopPreview(_ turn: DictationTurn) {
+        Task { [streaming] in await streaming.stop(turn.number) }
     }
 
     /// The key came up: take the audio, then work on it.
@@ -569,6 +580,7 @@ final class DictationController {
 
     func finish(samples: [Float], modifiers: GestureModifiers) {
         guard !samples.isEmpty else {
+            stopPreview(current)
             hide(after: 0)
             return
         }
@@ -599,7 +611,7 @@ final class DictationController {
             // better long-form recall. Accuracy wins a trade that costs 80 ms.
             let transcript: Transcript
             do {
-                transcript = try await KeyUpPath.transcribe(samples: samples, streaming: streaming, transcriber: transcriber) { stage in
+                transcript = try await KeyUpPath.transcribe(turn.number, samples: samples, streaming: streaming, transcriber: transcriber) { stage in
                     turn.trace.mark(stage)
                 }
             } catch TranscriberError.audioTooShort where turn.pasteRead != nil || turn.editRead != nil {
