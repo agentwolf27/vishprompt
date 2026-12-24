@@ -1017,6 +1017,34 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(marked, [])
     }
 
+    /// An accepted Smart Paste is not copied, because the clipboard still holds the user's clip. So
+    /// history is the only place it can go, whatever was in front while the words were said.
+    func testAnAcceptedSmartPasteThatFindsAnotherAppIsSavedAfterAPasswordField() async throws {
+        try await firstIsASmartPaste(in: FocusContext(bundleIdentifier: "com.example.not-in-front"), afterPasswordField: true)
+        try await firstsSmartPasteIsAcceptedAndKept(as: .cancelled)
+    }
+
+    func testAnAcceptedSmartPasteThatFailsIsSavedAfterAPasswordField() async throws {
+        try await firstIsASmartPaste(afterPasswordField: true)
+        trusted = false
+        try await firstsSmartPasteIsAcceptedAndKept(as: .failed)
+    }
+
+    private func firstsSmartPasteIsAcceptedAndKept(as status: DictationRecord.Status) async throws {
+        XCTAssertTrue(controller.current.wasBesidePasswordField, "the field was not seen, so this proves nothing")
+        generator.release(.success("the clip as a list"))
+        try await until("its card is up") {
+            if case .preview = self.controller.hud { return true }
+            return false
+        }
+        controller.handlePreview(.insert)
+        let first = try await firstIsKept("make this a list", as: status)
+        XCTAssertEqual(first.compiledText, "the clip as a list")
+        XCTAssertEqual(copied + marked, [], "the user's clip was replaced")
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+        XCTAssertEqual(poster.pasted, [])
+    }
+
     /// A paste waits for held keys to come up, and a password field can take the keyboard meanwhile.
     func testAPasswordFieldThatAppearsWhileThePasteWaitsGetsNothing() async throws {
         held = .maskShift
@@ -1167,8 +1195,10 @@ final class OverlappingDictationsTests: XCTestCase {
         try await until("the first is being rewritten") { self.compiler.waiting == 1 }
     }
 
-    private func firstIsASmartPaste() async throws {
-        keyDown("First")
+    private func firstIsASmartPaste(in context: FocusContext = .unknown, afterPasswordField: Bool = false) async throws {
+        secureInput = afterPasswordField
+        keyDown("First", in: context)
+        secureInput = false
         controller.use(clip: Task { .text("one two three") })
         controller.finish(samples: [1], modifiers: .none)
         try await until("the first is transcribing") { self.speech.waiting == 1 }

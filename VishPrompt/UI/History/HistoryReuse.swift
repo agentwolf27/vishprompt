@@ -79,7 +79,7 @@ final class HistoryReuse {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             guard front else {
-                TextRescue.copy(text)
+                handBack(text)
                 show(.failed(app: name, reason: "it didn't come to the front"))
                 return
             }
@@ -96,10 +96,15 @@ final class HistoryReuse {
         } catch {
             // A password field refused them, and the copy it leaves is already marked as secret.
             if case InsertionError.secureInputActive = error {} else {
-                copyForUser(text, inserter.isBesidePasswordField)
+                handBack(text)
             }
             show(.failed(app: name, reason: error.localizedDescription))
         }
+    }
+
+    /// Copies words that could not be pasted, marked as secret if a password field has the keyboard.
+    private func handBack(_ text: String) {
+        copyForUser(text, inserter.isBesidePasswordField)
     }
 
     private func show(_ outcome: HistoryReuseOutcome) {

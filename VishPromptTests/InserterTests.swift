@@ -179,6 +179,42 @@ final class InserterTests: XCTestCase {
         XCTAssertEqual(ClipboardReader.read(from: pasteboard), .refused(.concealed))
     }
 
+    /// The field takes the keyboard while the paste waits for held keys, and nothing on screen could
+    /// say that the clipboard changed.
+    func testAPasswordFieldDuringTheWaitLeavesTheClipboardAloneWhenAsked() async throws {
+        pasteboard.clearContents()
+        pasteboard.setString("the user's own copy", forType: .string)
+        var secure = false, held: CGEventFlags = .maskShift
+        let waiting = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                               isTrusted: { true }, isSecureInput: { secure },
+                               modifiersHeld: { defer { secure = true; held = [] }; return held }, frontApp: { 1 })
+        do {
+            try await waiting.paste("an old dictation", into: 1, leavesCopy: { false })
+            XCTFail("expected secureInputActive")
+        } catch {
+            XCTAssertEqual((error as? InsertionError).map { "\($0)" }, "secureInputActive")
+        }
+        XCTAssertTrue(poster.chords.isEmpty)
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+    }
+
+    /// A refusal in the middle of a paste gives its turn back, or nothing could be pasted again.
+    func testAPasteStillWorksAfterOneRefusedDuringTheWait() async throws {
+        var secure = false, held: CGEventFlags = .maskShift
+        let waiting = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                               isTrusted: { true }, isSecureInput: { secure },
+                               modifiersHeld: { defer { secure = true; held = [] }; return held }, frontApp: { 1 })
+        do {
+            try await waiting.paste("refused", into: 1)
+            XCTFail("expected secureInputActive")
+        } catch {}
+        XCTAssertTrue(poster.chords.isEmpty)
+        let open = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                            isTrusted: { true }, isSecureInput: { false }, modifiersHeld: { [] }, frontApp: { 1 })
+        try await open.paste("the next one", into: 1)
+        XCTAssertEqual(poster.chords.count, 1)
+    }
+
     func testUntrustedPostsNothing() async {
         do {
             try await inserter(trusted: false).insert("hello", strategy: .paste)

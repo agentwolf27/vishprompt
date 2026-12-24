@@ -455,7 +455,7 @@ final class DictationController {
     }
 
     /// Abandons the current dictation, wherever it has got to. What was said still goes to history,
-    /// unless a password field is in front. The caller replaces `current` before anything can wait:
+    /// unless a password field was seen beside it. The caller replaces `current` before anything can wait:
     /// that is what stops the old one from being shown or inserted.
     private func letGo() {
         stopRewrite()
@@ -654,7 +654,7 @@ final class DictationController {
         defer { if isCurrent(turn) { CLIPrespawner.shared.discard() } }
         // Whatever was transcribed, kept so a failure after this point can still hand it back.
         var spokenForThisRun = ""
-        if isCurrent(turn), inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+        notePasswordField(turn)
         do {
             // The streaming model runs alongside the capture purely to show words as they are
             // spoken. The final transcript comes from the batch model, deliberately.
@@ -1293,14 +1293,14 @@ final class DictationController {
                 show(.failed(message: HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip)))
                 hide(after: HUDCopy.rescueDuration)
             }
-            if savesHandedBack(turn, accepted: accepted) {
+            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .cancelled, sends: sends, paste: paste)
             }
             return
         } catch let error as InsertionError {
             if case .secureInputActive = error {
                 turn.wasBesidePasswordField = true
-                if savesHandedBack(turn, accepted: accepted) {
+                if savesHandedBack(turn, accepted: accepted, copied: true) {
                     record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
                 }
                 throw error
@@ -1312,7 +1312,7 @@ final class DictationController {
                 show(.failed(message: HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip)))
                 hide(after: HUDCopy.rescueDuration)
             }
-            if savesHandedBack(turn, accepted: accepted) {
+            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             }
             return
@@ -1328,12 +1328,13 @@ final class DictationController {
     }
 
     /// Whether words that could not be inserted go to history. Beside a password field they may be
-    /// private, so nothing more is kept than it takes not to lose them: the overlay says they were
-    /// handed back, unless another dictation has it. Only then are they saved, and only if they
-    /// were accepted.
-    private func savesHandedBack(_ turn: DictationTurn, accepted: Bool) -> Bool {
-        guard turn.wasBesidePasswordField || inserter.isBesidePasswordField else { return true }
-        return accepted && !isCurrent(turn)
+    /// private, so nothing more is kept than it takes not to lose them. Accepted words are saved
+    /// when the user could not find them otherwise: they were not `copied`, or another dictation
+    /// has the overlay that would have said so.
+    private func savesHandedBack(_ turn: DictationTurn, accepted: Bool, copied: Bool) -> Bool {
+        notePasswordField(turn)
+        guard turn.wasBesidePasswordField else { return true }
+        return accepted && (!copied || !isCurrent(turn))
     }
 
     // MARK: Preview keys
@@ -1349,8 +1350,8 @@ final class DictationController {
             clearPending()
             // The compiled text was shaped for a particular app, and the preview may have sat
             // there while the user switched windows. `insert` re-checks the frontmost app
-            // immediately before pasting — a narrower window than checking here — and records
-            // the abandoned prompt in history rather than dropping it silently.
+            // immediately before pasting — a narrower window than checking here — and hands the
+            // abandoned prompt back or records it, rather than dropping it silently.
             //
             // Deliberately not held in `activeWork`. Insertion is chunked and sleeps between
             // chunks, so those sleeps are cancellation points: letting the next dictation
@@ -1682,7 +1683,7 @@ final class DictationController {
     }
 
     /// Another dictation started before this one had anything to show. What was said still goes to
-    /// history, because the recording is gone, unless a password field was in front.
+    /// history, because the recording is gone, unless a password field was seen beside it.
     private func recordReplaced(_ turn: DictationTurn, said: String) {
         guard !turn.isSaved, !turn.wasBesidePasswordField, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // What was said about a clip, a screenshot or a selection is an instruction. It is kept as what was

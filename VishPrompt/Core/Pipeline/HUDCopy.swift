@@ -160,7 +160,6 @@ extension ProviderChoice {
 
 /// Puts text where the user can get it back after an ending that did not insert.
 enum TextRescue {
-    private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     /// `concealed` marks the entry as a secret, so clipboard managers do not keep it: these words
     /// may be private, and an entry in one would outlive the moment.
@@ -169,9 +168,9 @@ enum TextRescue {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pasteboard.clearContents()
         if concealed {
-            pasteboard.declareTypes([.string, ClipboardReader.concealedType, transientType], owner: nil)
+            pasteboard.declareTypes([.string, ClipboardReader.concealedType, ClipboardReader.transientType], owner: nil)
             pasteboard.setString("", forType: ClipboardReader.concealedType)
-            pasteboard.setString("", forType: transientType)
+            pasteboard.setString("", forType: ClipboardReader.transientType)
         }
         pasteboard.setString(text, forType: .string)
         NotificationCenter.default.post(name: .vishpromptWroteClipboard, object: nil)
