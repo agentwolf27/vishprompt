@@ -922,3 +922,47 @@ nothing was ticked from it.
 Not covered: nobody has tried it with a microphone; the tests use stand-ins for the speech model,
 the keystroke and the microphone. Not measured: whether finishing a long dropped recording delays
 the next one. Still open: "Paste again" in the menu bar says nothing on screen when it can't paste.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6), "Paste again" messages and pausing
+
+**Closes** the two items left at the end of the entry above. On the branch
+`fix/paste-again-message`, from `dev` at 96cf36e.
+- "Paste again" in the menu bar now says on screen why it didn't paste. During another dictation it
+  stays quiet, and beside a password field it then leaves your clipboard alone.
+- Finishing a long dropped recording does not delay the next one, so nothing was changed there.
+- **Pausing behaves differently.** It ends the dictation in progress. A recording ends as Escape ends
+  it, so one of 30 seconds or more is still transcribed, saved and copied. After the key is up,
+  nothing is typed and no card comes up; the words go to History as cancelled. A paste already
+  accepted with Return finishes. Beside a password field nothing is saved or copied. Before, the app
+  could type while paused, or stay stuck on a card no key could answer.
+
+A separate Opus agent reviewed it three times. First: not ready, five findings. Second: not ready,
+because pausing beside a password field could save the words, a problem the first fixes had brought
+in. Third: ready, with only the minor items below.
+
+Evidence:
+- Tests first, on the old code: "Executed 46 tests, with 6 failures", exit 2. After the first review:
+  "Executed 52 tests, with 5 failures (1 unexpected)", exit 2. After the second: "Executed 59 tests,
+  with 8 failures (3 unexpected)", exit 2.
+- `make test-class C=OverlappingDictationsTests` → "Executed 59 tests, with 0 failures", exit 0.
+- `make verify-dropped-latency` (new, opt-in) → "Executed 1 test, with 0 failures", exit 0. Key-up to
+  transcript, real speech models, 5 runs each, median alone → after a dropped recording. Next one
+  0.8 s long: 89→90 ms after 30 s, 89→63 ms after 120 s, 86→72 ms after 300 s. Next one 4.9 s long:
+  130→137 ms, 152→142 ms, 152→149 ms. The dropped one was still being transcribed at key-up in 8 of
+  the 30 runs.
+- `make test` → "Executed 757 tests, with 23 tests skipped and 0 failures", exit 0.
+- `make release` → "** BUILD SUCCEEDED **", exit 0. Built only, not installed.
+
+Not covered: nobody has tried it in the real app or with a microphone. The tests use stand-ins for the
+speech model, the keystroke and the microphone; the timing uses synthetic speech and leaves out the
+live preview. No test pauses the whole app during a recording, only its parts. No test checks that
+pausing ends the claude process started ahead for a Smart Paste.
+
+Minor, left as they are: pausing during a short recording counts as an Escape on Home. Pausing while
+a long recording you cancelled is being transcribed saves it but doesn't copy it. If you press
+Return, pause while the paste waits, and the paste then fails, the words replace the clipboard with
+no message.
+
+Older, still open: words can still be saved or copied beside a password field if it takes the
+keyboard while a long cancelled recording is transcribed, if it comes and goes during a recording,
+or if a card times out or a rewrite fails there.
