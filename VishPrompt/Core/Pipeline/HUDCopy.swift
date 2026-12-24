@@ -62,6 +62,10 @@ enum HUDCopy {
 
     static let nothingToPasteAgain = "Nothing to paste again: there is no dictation in History."
 
+    static let nothingToCopy = "Nothing to copy: there is no dictation in History."
+
+    static let historyUnreadableForCopy = "Couldn't copy: your last dictation couldn't be read from History."
+
     static let historyUnreadable = "Couldn't paste again: your last dictation couldn't be read from History."
 
     static let emptyClipboard = "Nothing to paste: your clipboard holds no text right now. Copy something, then hold fn and press V again."
@@ -160,10 +164,17 @@ extension ProviderChoice {
 
 /// Puts text where the user can get it back after an ending that did not insert.
 enum TextRescue {
+    /// `concealed` marks the entry as a secret, so clipboard managers do not keep it: these words
+    /// may be private, and an entry in one would outlive the moment.
     @MainActor
-    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) {
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general, concealed: Bool = false) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pasteboard.clearContents()
+        if concealed {
+            pasteboard.declareTypes([.string, ClipboardReader.concealedType, ClipboardReader.transientType], owner: nil)
+            pasteboard.setString("", forType: ClipboardReader.concealedType)
+            pasteboard.setString("", forType: ClipboardReader.transientType)
+        }
         pasteboard.setString(text, forType: .string)
         NotificationCenter.default.post(name: .vishpromptWroteClipboard, object: nil)
     }
