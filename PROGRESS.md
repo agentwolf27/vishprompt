@@ -987,3 +987,19 @@ Not covered: nobody has tried this with a real password field or microphone. A f
 goes within the first 150 ms of a Right Command or Right Option press, or after the key is up, is
 missed. While a card waits the field is looked for only when the card ends. In History, "Paste
 again" onto an app that never comes to the front has no test. Copies the user asks for stay plain.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6)
+
+Two small fixes, on top of `fix/password-field-gaps`. The menu's "Last dictation → Copy" did nothing,
+silently, when History was empty or could not be read; it now says why, unless a dictation has the
+overlay. Pausing during a short recording was counted on Home as an Escape; it no longer is. A long
+recording is still kept when paused, and a short one still dropped. Reviewer (Opus, wrote none of
+it): READY, three nits; the wrong comment in `MenuBarView.swift` is corrected.
+
+Evidence: new tests against the old behaviour, two test classes: "Executed 130 tests, with 4
+failures (0 unexpected)". On `a213000`, `make test`: "Executed 790 tests, with 23 tests skipped and 0 failures". After the comment was corrected,
+`make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried either in the app. No test presses the menu item itself (the tests call
+the controller), and none pauses a short recording through the controller's own `stop()`. While a
+dictation has the overlay, a Copy that finds nothing still says nothing.
