@@ -1499,6 +1499,52 @@ final class DictationController {
     /// How long a compiled prompt waits for Return before releasing the keyboard.
     private static let previewLifetime: TimeInterval = 90
 
+    // MARK: Paste again
+
+    /// The menu's "Paste again": the last dictation, into the app that was in front.
+    func pasteAgain(into app: pid_t?) async {
+        let text: String?
+        do {
+            guard let queue = history ?? Database.queue else { throw DatabaseError(message: "not open") }
+            text = try Database.lastDictationText(in: queue)
+        } catch {
+            Log.app.error("Could not read the last dictation: \(error.localizedDescription, privacy: .public)")
+            sayBetweenDictations(HUDCopy.historyUnreadable)
+            return
+        }
+        guard let text else {
+            sayBetweenDictations(HUDCopy.nothingToPasteAgain)
+            return
+        }
+        do {
+            try await inserter.paste(text, into: app)
+        } catch {
+            Log.insert.error("Could not paste the last dictation: \(error.localizedDescription, privacy: .public)")
+            // Copied only when the overlay can say so. During a dictation it can't, and the words
+            // are still in History.
+            guard overlayIsFree else { return }
+            if case InsertionError.secureInputActive = error {
+                // Already on the clipboard, marked so clipboard managers skip it. A plain copy
+                // would undo that.
+                sayBetweenDictations(HUDCopy.sentence(error.localizedDescription))
+            } else {
+                copyForUser(text)
+                sayBetweenDictations(HUDCopy.insertFailed(error.localizedDescription, isPaste: false))
+            }
+        }
+    }
+
+    /// Whether no dictation is using the overlay. Recording is asked for separately: with Right
+    /// Command or Right Option as the trigger, the capsule shows a moment after the key goes down.
+    private var overlayIsFree: Bool { hudPhase == .idle && !monitor.isRecording }
+
+    /// A message that belongs to no dictation. It never replaces one's overlay, nor hides it later.
+    private func sayBetweenDictations(_ message: String) {
+        guard overlayIsFree else { return }
+        show(.failed(message: message))
+        hide(after: HUDCopy.rescueDuration)
+    }
+
     // MARK: Errors and history
 
     /// Cancellation reaches here in two shapes: Swift's own `CancellationError`, and

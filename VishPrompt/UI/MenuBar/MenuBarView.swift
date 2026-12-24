@@ -25,7 +25,7 @@ struct MenuBarView: View {
             .keyboardShortcut("y", modifiers: .command)
         Menu("Last dictation") {
             Button("Copy") { MenuModel.copyLastDictation() }
-            Button("Paste again") { MenuModel.pasteLastDictation() }
+            Button("Paste again") { MenuModel.pasteLastDictation(with: state.dictation) }
         }
 
         Toggle("Pause dictation", isOn: Binding(
@@ -70,16 +70,10 @@ enum MenuModel {
 
     /// Pastes into whatever was in front before the menu opened. The menu has to close and
     /// focus return first, so wait a moment.
-    static func pasteLastDictation() {
-        guard let text = lastDictation() else { return }
+    static func pasteLastDictation(with dictation: DictationController?) {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
-            let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            do {
-                try await Inserter().paste(text, into: app)
-            } catch {
-                Log.insert.error("Could not paste the last dictation: \(error.localizedDescription, privacy: .public)")
-            }
+            await dictation?.pasteAgain(into: NSWorkspace.shared.frontmostApplication?.processIdentifier)
         }
     }
 }

@@ -25,6 +25,8 @@ final class OverlappingDictationsTests: XCTestCase {
     /// How often a paste has looked at the held keys: above zero, one is waiting for them.
     private var heldReads = 0
     private var secureInput = false
+    private var trusted = true
+    private var frontApp: pid_t = 1
     /// Runs once, the next time the app asks whether a password field has the keyboard.
     private var onNextSecureCheck: (() -> Void)?
 
@@ -47,6 +49,8 @@ final class OverlappingDictationsTests: XCTestCase {
         held = []
         heldReads = 0
         secureInput = false
+        trusted = true
+        frontApp = 1
         onNextSecureCheck = nil
         build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3))
     }
@@ -68,7 +72,7 @@ final class OverlappingDictationsTests: XCTestCase {
                 policy: policy,
                 pasteboard: pasteboard,
                 poster: poster,
-                isTrusted: { true },
+                isTrusted: { [weak self] in self?.trusted ?? true },
                 isSecureInput: { [weak self] in
                     guard let self else { return false }
                     let hook = onNextSecureCheck
@@ -79,7 +83,8 @@ final class OverlappingDictationsTests: XCTestCase {
                 modifiersHeld: { [weak self] in
                     self?.heldReads += 1
                     return self?.held ?? []
-                }
+                },
+                frontApp: { [weak self] in self?.frontApp }
             ),
             settings: DestinationSettings(defaults: defaults),
             makePaster: { SmartPaster(provider: .subscription, generator: generator, consent: consent) },
@@ -663,6 +668,75 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(copied, [])
     }
 
+    // MARK: "Paste again" in the menu
+
+    func testPasteAgainPastesTheLastDictation() async throws {
+        try save("the last words")
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, ["the last words"])
+        XCTAssertEqual(controller.hud, .hidden)
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+    }
+
+    func testPasteAgainWithoutPermissionSaysSoAndCopies() async throws {
+        try save("the last words")
+        trusted = false
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, ["the last words"])
+        XCTAssertEqual(controller.hud, .failed(message: "VishPrompt can't paste without Accessibility permission. Grant it in Setup. Copied: press ⌘V where you want it."))
+    }
+
+    func testPasteAgainAfterAnotherAppCameForwardSaysSoAndCopies() async throws {
+        try save("the last words")
+        frontApp = 2
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, ["the last words"])
+        XCTAssertEqual(controller.hud, .failed(message: "Another app came to the front first. Copied: press ⌘V where you want it."))
+    }
+
+    /// The paste leaves the words on the clipboard itself, marked so clipboard managers skip them.
+    /// A second, plain copy would undo that.
+    func testPasteAgainIntoAPasswordFieldSaysSoWithoutAPlainCopy() async throws {
+        try save("the last words")
+        secureInput = true
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(pasteboard.string(forType: .string), "the last words")
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.sentence(InsertionError.secureInputActive.localizedDescription)))
+    }
+
+    func testPasteAgainWithNoDictationsSaysSo() async throws {
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToPasteAgain))
+    }
+
+    func testPasteAgainSaysSoWhenHistoryCannotBeRead() async throws {
+        try await history.write { try $0.execute(sql: "DROP TABLE dictation") }
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.historyUnreadable))
+    }
+
+    /// The overlay is the dictation's, and so is the clipboard: nothing would say it had changed.
+    func testAFailedPasteAgainLeavesADictationInProgressAlone() async throws {
+        try save("the last words")
+        try await firstIsOnItsCard()
+        let card = controller.hud
+        trusted = false
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(controller.hud, card)
+        XCTAssertEqual(copied, [])
+        trusted = true
+        controller.handlePreview(.insert)
+        try await until("the card's words are pasted") { self.poster.pasted == ["the old words"] }
+    }
+
     // MARK: One at a time, for contrast
 
     func testADictationOnItsOwnIsInsertedAndSaved() async throws {
@@ -748,6 +822,14 @@ final class OverlappingDictationsTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func save(_ words: String) throws {
+        let row = DictationController.historyRow(
+            id: UUID().uuidString, said: words, compiled: CompiledPrompt(text: words, level: .verbatim),
+            destination: DestinationResolver.resolve(.unknown), status: .inserted, sent: nil
+        )
+        try history.write { try row.insert($0) }
+    }
 
     private func rows() throws -> [DictationRecord] {
         try history.read { try DictationRecord.fetchAll($0) }
