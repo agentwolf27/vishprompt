@@ -24,7 +24,7 @@ final class LatencyHarnessTests: XCTestCase {
         try XCTSkipUnless(Self.isEnabled, "set VISHPROMPT_LATENCY=1 (make verify-latency) to run the latency harness")
     }
 
-    private func synthesise(_ text: String) throws -> [Float] {
+    fileprivate static func synthesise(_ text: String) throws -> [Float] {
         let output = URL(filePath: NSTemporaryDirectory()).appending(path: "vishprompt-latency-\(UUID().uuidString).aiff")
         defer { try? FileManager.default.removeItem(at: output) }
         let process = Process()
@@ -40,7 +40,7 @@ final class LatencyHarnessTests: XCTestCase {
 
     func testKeyUpToPasted() async throws {
         let phrase = "hey can you send me the figma link for the onboarding screens when you get a moment"
-        let samples = try synthesise(phrase)
+        let samples = try Self.synthesise(phrase)
         let seconds = Double(samples.count) / AudioCapture.sampleRate
 
         let transcriber = ParakeetTranscriber()
@@ -113,6 +113,74 @@ final class LatencyHarnessTests: XCTestCase {
         }
         XCTAssertEqual(rows.count, Self.trials)
         XCTAssertLessThan(report.median(\.total), Self.medianCeilingMs, "key-up to pasted regressed")
+    }
+}
+
+/// A dictation dropped by the next one is still transcribed, for History, while the next one is
+/// being spoken. This times what that costs the next one, on the real speech models. Run with
+/// `make verify-dropped-latency`, which builds Release.
+///
+/// The dropped recording starts transcribing as the next one's key goes down, as in the app. Runs
+/// with and without it alternate, so whatever else the Mac is doing lands on both equally.
+@MainActor
+final class DroppedRecordingLatencyTests: XCTestCase {
+    nonisolated private static let isEnabled = ProcessInfo.processInfo.environment["VISHPROMPT_LATENCY_DROPPED"] == "1"
+    private static let trials = 5
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(Self.isEnabled, "set VISHPROMPT_LATENCY_DROPPED=1 (make verify-dropped-latency) to run this")
+    }
+
+    func testNextDictationAfterALongDroppedOne() async throws {
+        let droppedPhrase = try LatencyHarnessTests.synthesise("the quarterly report covers the northern region and every shipment that left the warehouse in march. ")
+        let transcriber = ParakeetTranscriber()
+        try await transcriber.prepare { _ in }
+        let streaming = StreamingTranscriber()
+        try await streaming.prepare()
+        _ = try await transcriber.transcribe(samples: droppedPhrase, hints: .none)
+
+        var turn = 0
+        for words in ["yes please", "hey can you send me the figma link for the onboarding screens when you get a moment"] {
+            let next = try LatencyHarnessTests.synthesise(words)
+            let alone = try await transcriber.transcribe(samples: next, hints: .none).text
+            for droppedSeconds in [30.0, 120, 300] {
+                let count = Int(droppedSeconds * AudioCapture.sampleRate)
+                let dropped = (0..<count).map { droppedPhrase[$0 % droppedPhrase.count] }
+                var with: [Double] = [], without: [Double] = [], droppedTook: [Double] = []
+                for trial in 0..<(Self.trials * 2) {
+                    let overlaps = trial % 2 == 0
+                    turn += 2
+                    let feeder = SampleFeeder(next)
+                    let started = ContinuousClock.now
+                    let old = overlaps ? Task { [turn] in
+                        let text = try await KeyUpPath.transcribe(turn - 1, samples: dropped, streaming: streaming, transcriber: transcriber) { _ in }.text
+                        return (text, Trace.milliseconds(ContinuousClock.now - started))
+                    } : nil
+                    try await streaming.begin(turn, drainingSamples: { feeder.drain() }, onPartial: { _ in })
+                    try await Task.sleep(until: started + .seconds(Double(next.count) / AudioCapture.sampleRate + AudioCapture.expectedPostRoll))
+
+                    let ready = ContinuousClock.now
+                    let text = try await KeyUpPath.transcribe(turn, samples: next, streaming: streaming, transcriber: transcriber) { _ in }.text
+                    let took = Trace.milliseconds(ContinuousClock.now - ready)
+                    XCTAssertEqual(text, alone, "the dropped recording changed the next one's words")
+                    if let old {
+                        let (oldText, oldTook) = try await old.value
+                        XCTAssertFalse(oldText.isEmpty)
+                        XCTAssertFalse(oldText.lowercased().contains("figma"))
+                        with.append(took)
+                        droppedTook.append(oldTook)
+                    } else {
+                        without.append(took)
+                    }
+                }
+                func line(_ values: [Double]) -> String {
+                    let sorted = values.sorted()
+                    return String(format: "median %.0f ms, slowest %.0f ms", sorted[sorted.count / 2], sorted[sorted.count - 1])
+                }
+                print(String(format: "LATENCY DROPPED next %.1f s, dropped %.0f s, n=%d each:", Double(next.count) / AudioCapture.sampleRate, droppedSeconds, Self.trials),
+                      "next alone \(line(without)); next after the drop \(line(with)); the dropped one took \(line(droppedTook))")
+            }
+        }
     }
 }
 
