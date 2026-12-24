@@ -966,3 +966,24 @@ no message.
 Older, still open: words can still be saved or copied beside a password field if it takes the
 keyboard while a long cancelled recording is transcribed, if it comes and goes during a recording,
 or if a card times out or a rewrite fails there.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6)
+
+Closed the item left open in the previous entry: words said beside a password field could still be
+saved or copied plainly when the field was not in front at key-up. A field now counts if it had the
+keyboard at key-down, at any moment while recording, at key-up, or when the words are dropped or
+handed back. Words nobody accepted are then not saved, and a copy handed back is marked so clipboard
+managers skip it. Words that were inserted are still saved. A paste looks again after waiting for
+held keys, just before the keystroke.
+
+The first version lost an accepted Smart Paste: when it could not be pasted it was neither saved nor
+copied. The reviewer (Opus, wrote none of it) found that; it is now saved. Second read: READY.
+
+Evidence: new tests against the old behaviour, five test classes: "Executed 118 tests, with 33
+failures (1 unexpected)". Smart Paste tests before the correction: "Executed 122 tests, with 2
+failures (2 unexpected)". On `cc501d1`, `make test`: "Executed 783 tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried this with a real password field or microphone. A field that comes and
+goes within the first 150 ms of a Right Command or Right Option press, or after the key is up, is
+missed. While a card waits the field is looked for only when the card ends. In History, "Paste
+again" onto an app that never comes to the front has no test. Copies the user asks for stay plain.

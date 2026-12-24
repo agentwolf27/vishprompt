@@ -160,10 +160,18 @@ extension ProviderChoice {
 
 /// Puts text where the user can get it back after an ending that did not insert.
 enum TextRescue {
+
+    /// `concealed` marks the entry as a secret, so clipboard managers do not keep it: these words
+    /// may be private, and an entry in one would outlive the moment.
     @MainActor
-    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) {
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general, concealed: Bool = false) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pasteboard.clearContents()
+        if concealed {
+            pasteboard.declareTypes([.string, ClipboardReader.concealedType, ClipboardReader.transientType], owner: nil)
+            pasteboard.setString("", forType: ClipboardReader.concealedType)
+            pasteboard.setString("", forType: ClipboardReader.transientType)
+        }
         pasteboard.setString(text, forType: .string)
         NotificationCenter.default.post(name: .vishpromptWroteClipboard, object: nil)
     }

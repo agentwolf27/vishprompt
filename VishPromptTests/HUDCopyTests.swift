@@ -44,6 +44,17 @@ final class HUDCopyTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "the prompt I nearly lost")
     }
 
+    func testRescueMarksPrivateWordsForClipboardManagers() {
+        let board = NSPasteboard(name: NSPasteboard.Name("vishprompt.tests.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        TextRescue.copy("said beside a password field", to: board, concealed: true)
+        XCTAssertEqual(board.string(forType: .string), "said beside a password field")
+        XCTAssertTrue(board.types?.contains(ClipboardReader.concealedType) ?? false)
+        XCTAssertTrue(board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.TransientType")) ?? false)
+        TextRescue.copy("anything else", to: board)
+        XCTAssertFalse(board.types?.contains(ClipboardReader.concealedType) ?? false)
+    }
+
     func testRescueNeverEmptiesTheClipboardForNothing() {
         let board = NSPasteboard(name: NSPasteboard.Name("vishprompt.tests.\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
