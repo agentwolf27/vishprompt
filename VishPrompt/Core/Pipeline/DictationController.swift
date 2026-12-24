@@ -444,11 +444,21 @@ final class DictationController {
         stopRewrite()
         activeWork = nil
         // Its last words may still be arriving. The microphone belongs to this dictation now, so
-        // it must not be stopped for the old one, and what the old one recorded goes now: if the
-        // microphone then fails to start, key-up must not find those words and use them.
+        // what the old one recorded is taken from it here: if the microphone then fails to start,
+        // key-up must not find those words and use them. They still go to history.
+        let replaced = current
+        if capture.isCapturing {
+            if postRoll != nil {
+                let samples = capture.stop()
+                if !samples.isEmpty { Task { await self.run(replaced, samples: samples, modifiers: .none) } }
+            } else {
+                capture.discard()
+            }
+        }
         postRoll?.cancel()
         postRoll = nil
-        if capture.isCapturing { capture.discard() }
+        // A card nobody answered is saved the way Escape saves it.
+        if let pending { recordCancelled(pending) }
         // If the microphone then fails to start, no new preview replaces the old one.
         stopPreview(current)
         current.contextTask?.cancel()
@@ -572,7 +582,11 @@ final class DictationController {
         postRoll = Task { [weak self] in
             guard let self else { return }
             let samples = await capture.stopAfterPostRoll()
-            guard !Task.isCancelled, isCurrent(turn) else { return }
+            guard isCurrent(turn), !Task.isCancelled else {
+                // Replaced just as its recording ended. The words still go to history.
+                if !isCurrent(turn), !samples.isEmpty { await run(turn, samples: samples, modifiers: modifiers) }
+                return
+            }
             turn.trace.mark(.postRollDone)
             finish(samples: samples, modifiers: modifiers)
         }
@@ -600,7 +614,6 @@ final class DictationController {
         // Whatever was transcribed, kept so a failure after this point can still hand it back.
         var spokenForThisRun = ""
         do {
-            try checkCurrent(turn)
             // The streaming model runs alongside the capture purely to show words as they are
             // spoken. The final transcript comes from the batch model, deliberately.
             //
@@ -609,23 +622,29 @@ final class DictationController {
             // perceive — and it is measurably less accurate, turning "parser" into "passer" in
             // the integration tests. FluidAudio's own documentation says the offline model has
             // better long-form recall. Accuracy wins a trade that costs 80 ms.
+            //
+            // In a task of its own, because the speech model stops when it is cancelled and the
+            // next dictation cancels this one. The recording exists nowhere else.
             let transcript: Transcript
             do {
-                transcript = try await KeyUpPath.transcribe(turn.number, samples: samples, streaming: streaming, transcriber: transcriber) { stage in
-                    turn.trace.mark(stage)
-                }
+                transcript = try await Task { [streaming, transcriber] in
+                    try await KeyUpPath.transcribe(turn.number, samples: samples, streaming: streaming, transcriber: transcriber) { stage in
+                        turn.trace.mark(stage)
+                    }
+                }.value
             } catch TranscriberError.audioTooShort where turn.pasteRead != nil || turn.editRead != nil {
                 // A quick fn+V tap is a complete request with nothing said.
                 transcript = Transcript(text: "", confidence: 1, audioDuration: 0, processingTime: 0)
             }
-            try checkCurrent(turn)
             turn.trace.mark(.transcriptReady)
             spokenForThisRun = transcript.text
+            try checkCurrent(turn)
             let context = await turn.contextTask?.value ?? turn.capturedContext
             try checkCurrent(turn)
             turn.recordedIdentity = AppIdentity.make(context)
             // The family's settings, then this app's own writing rule if it has one.
             let destination = AppRules().apply(to: settings.apply(to: DestinationResolver.resolve(context)), for: turn.recordedIdentity)
+            turn.destination = destination
             // From here the capsule names the destination ("into Claude Code"), not the app.
             hudContext.app = destination.displayName
 
@@ -678,15 +697,15 @@ final class DictationController {
                 }
             }
 
-            let sends = SendLog()
             let (compiled, attempted) = try await compile(
                 turn,
                 transcript: transcript.text,
                 destination: destination,
                 context: context,
                 modifiers: modifiers,
-                sends: sends
+                sends: turn.sends
             )
+            turn.compiled = compiled
             try checkCurrent(turn)
             turn.trace.mark(.compileDone)
 
@@ -696,19 +715,19 @@ final class DictationController {
                 levels.store(compiled, requested: attempted)
                 turn.previewSignals = PreviewSignals(levelsTried: [attempted])
                 pending = Pending(
-            turn: turn,
+                    turn: turn,
                     transcript: transcript,
                     compiled: compiled,
                     destination: destination,
                     bundleIdentifier: context.bundleIdentifier,
                     requestedLevel: attempted,
                     levels: levels,
-                    sends: sends
+                    sends: turn.sends
                 )
                 monitor.setPreviewMode(true)
                 startPreviewTimeout()
                 turn.trace.mark(.previewShown)
-                showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted, sent: sends.last))
+                showPreview(Self.dictationPreview(compiled, destination: destination, attempted: attempted, sent: turn.sends.last))
                 Log.timing.info("Preview ready: \(turn.trace.summary(), privacy: .public)")
             } else {
                 try await insert(
@@ -716,7 +735,7 @@ final class DictationController {
                     compiled,
                     transcript: transcript,
                     destination: destination,
-                    sends: sends,
+                    sends: turn.sends,
                     intendedFor: context.bundleIdentifier
                 )
             }
@@ -724,6 +743,7 @@ final class DictationController {
         } catch where Self.isCancellation(error) || !isCurrent(turn) {
             // Superseded by a newer dictation, which now owns the overlay. Touching it here
             // would hide the overlay of the recording that is still in progress.
+            if !isCurrent(turn) { recordReplaced(turn, said: spokenForThisRun) }
         } catch {
             // The words were heard; a provider failing must not lose them.
             report(error, in: turn, rescuing: turn.pasteRead == nil ? spokenForThisRun : nil)
@@ -768,7 +788,7 @@ final class DictationController {
                     compiled: CompiledPrompt(text: transcript.text, level: .verbatim),
                     destination: .document,
                     status: .cancelled,
-                    sends: SendLog()
+                    sends: turn.sends
                 )
                 guard isCurrent(turn), !Task.isCancelled else { return }
                 copyForUser(transcript.text)
@@ -825,8 +845,7 @@ final class DictationController {
         let choice = Self.fixChoice(asked: decision.transcript, level: decision.level, policy: ProviderSettings.live())
         show(.compiling(partial: transcript.isEmpty ? "" : "Writing the prompt…", provider: choice.map { HUDCopy.providerLabel($0) }))
         let prompter = ScreenshotPrompter(compiler: compiler)
-        let sends = SendLog()
-        var result = try await SendLog.$current.withValue(rewriteLog(in: sends)) {
+        var result = try await SendLog.$current.withValue(rewriteLog(in: turn.sends)) {
             try await prompter.build(
                 ask: decision.transcript,
                 screenshot: read,
@@ -842,10 +861,10 @@ final class DictationController {
         }
         try checkCurrent(turn)
         turn.trace.mark(.compileDone)
-        result.requestJSON = sends.last?.requestJSON ?? result.requestJSON
+        result.requestJSON = turn.sends.last?.requestJSON ?? result.requestJSON
 
         let fix = FixPreview(result: result, showingWithout: false, heard: transcript.text, attempted: decision.level,
-                             choice: Self.fixWentTo(sends.last, planned: choice))
+                             choice: Self.fixWentTo(turn.sends.last, planned: choice))
         turn.previewSignals = PreviewSignals()
         pending = Pending(
             turn: turn,
@@ -854,7 +873,7 @@ final class DictationController {
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
             fix: fix,
-            sends: sends
+            sends: turn.sends
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
@@ -975,10 +994,12 @@ final class DictationController {
         )
         let result: SmartPasteResult
         do {
-            result = try await paster.paste(request) { [weak self] partial in
-                Task { @MainActor in
-                    guard let self, self.isCurrent(turn), case let .compiling(_, provider) = self.hud else { return }
-                    self.hud = .compiling(partial: partial, provider: provider)
+            result = try await SendLog.$current.withValue(rewriteLog(in: turn.sends)) {
+                try await paster.paste(request) { [weak self] partial in
+                    Task { @MainActor in
+                        guard let self, self.isCurrent(turn), case let .compiling(_, provider) = self.hud else { return }
+                        self.hud = .compiling(partial: partial, provider: provider)
+                    }
                 }
             }
         } catch where !isCurrent(turn) {
@@ -1013,7 +1034,7 @@ final class DictationController {
             destination: destination,
             bundleIdentifier: context.bundleIdentifier,
             paste: paste,
-            sends: SendLog()
+            sends: turn.sends
         )
         monitor.setPreviewMode(true)
         startPreviewTimeout()
@@ -1297,6 +1318,17 @@ final class DictationController {
                     )
                 } catch {
                     self.report(error, in: pending.turn)
+                    // Nothing on screen says it failed when another dictation has the overlay.
+                    guard !self.isCurrent(pending.turn), !pending.turn.isSaved else { return }
+                    self.record(
+                        pending.turn,
+                        transcript: pending.transcript,
+                        compiled: pending.compiled,
+                        destination: pending.destination,
+                        status: .failed,
+                        sends: pending.sends,
+                        paste: pending.paste
+                    )
                 }
             }
 
@@ -1329,15 +1361,7 @@ final class DictationController {
 
         case .cancel:
             clearPending()
-            record(
-                pending.turn,
-                transcript: pending.transcript,
-                compiled: pending.compiled,
-                destination: pending.destination,
-                status: .cancelled,
-                sends: pending.sends,
-                paste: pending.paste
-            )
+            recordCancelled(pending)
             show(.cancelled)
             hide(after: 0.6)
 
@@ -1543,6 +1567,46 @@ final class DictationController {
         )
     }
 
+    /// The card went away without being inserted.
+    private func recordCancelled(_ pending: Pending) {
+        record(
+            pending.turn,
+            transcript: pending.transcript,
+            compiled: pending.compiled,
+            destination: pending.destination,
+            status: .cancelled,
+            sends: pending.sends,
+            paste: pending.paste
+        )
+    }
+
+    /// Another dictation started before this one had anything to show. What was said still goes to
+    /// history, because the recording is gone.
+    private func recordReplaced(_ turn: DictationTurn, said: String) {
+        guard !turn.isSaved, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // What was said about a clip or a selection is an instruction. It is kept as what was
+        // said, never as a result that "Paste again" could put into an app.
+        let isInstruction = !turn.isScreenshotFix && (turn.pasteRead != nil || turn.editRead != nil)
+        var paste: PastePreview?
+        if isInstruction {
+            let sent = turn.sends.last
+            let nothing = SmartPasteResult(
+                insertText: "", historyText: "", outcome: .asCopied, requestJSON: sent?.requestJSON,
+                asCopiedText: "", asCopiedHistoryText: "", sentTo: sent?.choice.provider
+            )
+            paste = PastePreview(result: nothing, showingAsCopied: false, purpose: turn.editRead != nil ? .edit : .paste)
+        }
+        record(
+            turn,
+            transcript: Transcript(text: said, confidence: 1, audioDuration: 0, processingTime: 0),
+            compiled: turn.compiled ?? CompiledPrompt(text: isInstruction ? "" : said, level: .verbatim),
+            destination: turn.destination ?? DestinationResolver.resolve(turn.capturedContext),
+            status: .cancelled,
+            sends: turn.sends,
+            paste: paste
+        )
+    }
+
     private func record(
         _ turn: DictationTurn,
         transcript: Transcript,
@@ -1553,6 +1617,7 @@ final class DictationController {
         paste: PastePreview? = nil
     ) {
         let sent = sends.close()
+        turn.isSaved = true
         guard let queue = history ?? Database.queue else { return }
         // A Smart Paste writes its own row: what went into the field may hold a secret the
         // user copied, put back on this Mac, and history must never keep that.
@@ -1570,6 +1635,9 @@ final class DictationController {
             status: status,
             sent: sent
         )
+        // Saved after a newer one began, so it is dated when it was said. Otherwise it would be the
+        // newest in history, and what "Paste again" pastes.
+        if !isCurrent(turn), let startedAt = turn.startedAt { record.createdAt = startedAt }
         record.app = turn.listeningApp
         record.bundleId = turn.recordedIdentity.bundleID
         record.urlHost = turn.recordedIdentity.host

@@ -38,4 +38,13 @@ final class DictationTurn {
     var isScreenshotFix = false
     /// What happened on the preview card, for the history row.
     var previewSignals = PreviewSignals()
+
+    /// Where any version of these words was sent. History asks it even when the dictation was
+    /// dropped before a card existed.
+    let sends = SendLog()
+    /// Where it was headed, once known, and what it was rewritten to, if that finished.
+    var destination: Destination?
+    var compiled: CompiledPrompt?
+    /// It has its history row. Each dictation gets one at most.
+    var isSaved = false
 }
