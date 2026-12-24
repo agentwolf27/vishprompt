@@ -408,6 +408,7 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(poster.pasted, ["the new words"])
         let first = try await firstIsKept("please fix the button that is cut off at the bottom of this window", of: 2)
         XCTAssertEqual(first.mode, DictationMode.screenshotFix.rawValue)
+        XCTAssertEqual(first.compiledText ?? "", "", "what was asked about a screenshot could be pasted again")
     }
 
     // MARK: While it is being inserted
@@ -503,6 +504,39 @@ final class OverlappingDictationsTests: XCTestCase {
         await settle(0.2)
         XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
         XCTAssertEqual(poster.pasted, [])
+    }
+
+    /// Nobody accepted these words, so they are dropped as they were before history kept them.
+    func testWordsDroppedBesideAPasswordFieldAreNotSaved() async throws {
+        secureInput = true
+        try await firstIsBeingRewritten()
+        try await startSecond()
+        secureInput = false
+        compiler.release("The first thing.")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+        try await finishSecond()
+        try await until("the second is in history") { try self.rows().count == 1 }
+        XCTAssertEqual(try rows().first?.app, "Second")
+    }
+
+    /// The field had the focus while they were said, and lost it before the next key-down.
+    func testWordsSaidBesideAPasswordFieldThatWentAwayAreNotSaved() async throws {
+        secureInput = true
+        try await firstIsBeingRewritten()
+        secureInput = false
+        keyDown("Second")
+        compiler.release("The first thing.")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+    }
+
+    func testACardLeftBesideAPasswordFieldIsNotSaved() async throws {
+        try await firstIsOnItsCard()
+        secureInput = true
+        keyDown("Second")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "a card beside a password field was saved")
     }
 
     func testAnInsertThatFailsLateHandsTheWordsBackWithoutTouchingTheNewOne() async throws {

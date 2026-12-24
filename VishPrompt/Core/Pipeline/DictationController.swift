@@ -447,6 +447,7 @@ final class DictationController {
         // what the old one recorded is taken from it here: if the microphone then fails to start,
         // key-up must not find those words and use them. They still go to history.
         let replaced = current
+        if inserter.isBesidePasswordField { replaced.wasBesidePasswordField = true }
         if capture.isCapturing {
             if postRoll != nil {
                 let samples = capture.stop()
@@ -458,7 +459,7 @@ final class DictationController {
         postRoll?.cancel()
         postRoll = nil
         // A card nobody answered is saved the way Escape saves it.
-        if let pending { recordCancelled(pending) }
+        if let pending, !replaced.wasBesidePasswordField { recordCancelled(pending) }
         // If the microphone then fails to start, no new preview replaces the old one.
         stopPreview(current)
         current.contextTask?.cancel()
@@ -613,6 +614,7 @@ final class DictationController {
         defer { if isCurrent(turn) { CLIPrespawner.shared.discard() } }
         // Whatever was transcribed, kept so a failure after this point can still hand it back.
         var spokenForThisRun = ""
+        if isCurrent(turn), inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
         do {
             // The streaming model runs alongside the capture purely to show words as they are
             // spoken. The final transcript comes from the batch model, deliberately.
@@ -1581,14 +1583,14 @@ final class DictationController {
     }
 
     /// Another dictation started before this one had anything to show. What was said still goes to
-    /// history, because the recording is gone.
+    /// history, because the recording is gone, unless a password field was in front.
     private func recordReplaced(_ turn: DictationTurn, said: String) {
-        guard !turn.isSaved, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        // What was said about a clip or a selection is an instruction. It is kept as what was
+        guard !turn.isSaved, !turn.wasBesidePasswordField, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // What was said about a clip, a screenshot or a selection is an instruction. It is kept as what was
         // said, never as a result that "Paste again" could put into an app.
-        let isInstruction = !turn.isScreenshotFix && (turn.pasteRead != nil || turn.editRead != nil)
+        let isInstruction = turn.pasteRead != nil || turn.editRead != nil
         var paste: PastePreview?
-        if isInstruction {
+        if isInstruction, !turn.isScreenshotFix {
             let sent = turn.sends.last
             let nothing = SmartPasteResult(
                 insertText: "", historyText: "", outcome: .asCopied, requestJSON: sent?.requestJSON,

@@ -85,6 +85,10 @@ final class Inserter {
         self.isSecureInput = isSecureInput
     }
 
+    /// A password field has the keyboard. Nothing can be typed there, and words said beside it may
+    /// be private.
+    var isBesidePasswordField: Bool { isSecureInput() }
+
     /// Inserts `text`, choosing the mechanism the target app tolerates.
     ///
     /// It waits its turn for the clipboard, and once begun it finishes: see `ClipboardTurns`.
