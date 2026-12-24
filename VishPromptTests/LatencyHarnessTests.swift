@@ -63,7 +63,7 @@ final class LatencyHarnessTests: XCTestCase {
             let preview = compare ? trial % 2 == 1 : Self.withStreaming
             let feeder = SampleFeeder(samples)
             if preview {
-                try await streaming.begin(drainingSamples: { feeder.drain() }, onPartial: { _ in })
+                try await streaming.begin(trial + 1, drainingSamples: { feeder.drain() }, onPartial: { _ in })
             }
             try await Task.sleep(for: .seconds(seconds))
 
@@ -72,7 +72,7 @@ final class LatencyHarnessTests: XCTestCase {
             // No microphone here, so the post-roll is the expected wait, not a measured one.
             try? await Task.sleep(for: .seconds(AudioCapture.expectedPostRoll))
             marks[.postRollDone] = .now
-            let transcript = try await KeyUpPath.transcribe(samples: samples, streaming: streaming, transcriber: transcriber) { stage in
+            let transcript = try await KeyUpPath.transcribe(trial + 1, samples: samples, streaming: streaming, transcriber: transcriber) { stage in
                 marks[stage] = .now
             }
             marks[.transcriptReady] = .now
