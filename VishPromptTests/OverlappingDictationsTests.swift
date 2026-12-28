@@ -1157,6 +1157,82 @@ final class OverlappingDictationsTests: XCTestCase {
         await settle(0.2)
         XCTAssertEqual(try rows().count, 1, "saved twice")
         XCTAssertEqual(poster.pasted, ["the old words"])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The clipboard has just been replaced, and paused or not the user has to be told.
+    func testAPasteThatFailsAfterPausingSaysSo() async throws {
+        try await firstIsAcceptedWithReturn()
+        controller.stop()
+        XCTAssertEqual(controller.hud, .hidden, "a message that comes now would be dropped")
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.insertFailed(
+            InsertionError.eventCreationFailed.localizedDescription, isPaste: false
+        )))
+    }
+
+    /// Pausing from the app's own window puts that window in front, so the words have nowhere to go.
+    func testPausingFromAnotherWindowSaysTheWordsWereCopied() async throws {
+        try await firstIsOnItsCard(in: FocusContext(bundleIdentifier: "com.example.not-in-front"))
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await firstIsKept("the old words")
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, ["the old words"])
+        guard case let .failed(message) = controller.hud else { return XCTFail("nothing said the clipboard was replaced") }
+        XCTAssertTrue(message.contains("isn't in front any more"), message)
+    }
+
+    /// Copied and said to be, so there is no reason to save what may be private.
+    func testAPasteRefusedByAPasswordFieldAfterPausingSaysSoAndSavesNothing() async throws {
+        try await firstIsOnItsCard()
+        secureInput = true
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(pasteboard.string(forType: .string), "the old words")
+        XCTAssertTrue(pasteboard.types?.contains(ClipboardReader.concealedType) ?? false)
+        XCTAssertEqual(poster.pasted, [])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words refused by a password field were saved")
+    }
+
+    func testAFailedPasteBesideAPasswordFieldAfterPausingIsCopiedMarkedAndNotSaved() async throws {
+        try await firstIsAcceptedWithReturn()
+        controller.stop()
+        secureInput = true
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+    }
+
+    func testASmartPasteThatFailsAfterPausingSaysTheClipIsStillThere() async throws {
+        try await firstIsASmartPaste()
+        generator.release(.success("the clip as a list"))
+        try await until("its card is up") {
+            if case .preview = self.controller.hud { return true }
+            return false
+        }
+        trusted = false
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await firstIsKept("make this a list", as: .failed)
+        XCTAssertEqual(copied + marked, [], "the user's clip was replaced")
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.insertFailed(
+            InsertionError.notTrusted.localizedDescription, isPaste: true
+        )))
     }
 
     /// Left recording, the first press after resuming would end a dictation nobody is making.
@@ -1291,8 +1367,8 @@ final class OverlappingDictationsTests: XCTestCase {
         try await until("it is pasting") { self.poster.pasted.count == 1 }
     }
 
-    private func firstIsOnItsCard() async throws {
-        keyDown("First", source: .palmDouble)
+    private func firstIsOnItsCard(in context: FocusContext = .unknown) async throws {
+        keyDown("First", source: .palmDouble, in: context)
         controller.finish(samples: [1], modifiers: .shift)
         try await until("the first is transcribing") { self.speech.waiting == 1 }
         speech.release("the old words")
