@@ -1295,7 +1295,7 @@ final class DictationController {
             let keepsClip = paste.map { !$0.isEdit } ?? false
             if !keepsClip { handBack(compiled.text, of: turn) }
             let isSaid = say(HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip), about: turn)
-            if savesHandedBack(turn, accepted: accepted, canBeFound: !keepsClip && isSaid) {
+            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip, isSaid: isSaid) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .cancelled, sends: sends, paste: paste)
             }
             return
@@ -1303,8 +1303,8 @@ final class DictationController {
             if case .secureInputActive = error {
                 turn.wasBesidePasswordField = true
                 // `report` says it for the current dictation, and nothing for any other.
-                let isSaid = isCurrent(turn) || sayBetweenDictations(HUDCopy.sentence(error.localizedDescription))
-                if savesHandedBack(turn, accepted: accepted, canBeFound: isSaid) {
+                let isSaid = isCurrent(turn) || sayLate(HUDCopy.sentence(error.localizedDescription))
+                if savesHandedBack(turn, accepted: accepted, copied: true, isSaid: isSaid) {
                     record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
                 }
                 throw error
@@ -1313,7 +1313,7 @@ final class DictationController {
             let keepsClip = paste.map { !$0.isEdit } ?? false
             if !keepsClip { handBack(compiled.text, of: turn) }
             let isSaid = say(HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip), about: turn)
-            if savesHandedBack(turn, accepted: accepted, canBeFound: !keepsClip && isSaid) {
+            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip, isSaid: isSaid) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             }
             return
@@ -1330,20 +1330,27 @@ final class DictationController {
 
     /// Whether words that could not be inserted go to history. Beside a password field they may be
     /// private, so nothing more is kept than it takes not to lose them. Accepted words are saved
-    /// unless they `canBeFound` otherwise: they were copied, and the overlay said so.
-    private func savesHandedBack(_ turn: DictationTurn, accepted: Bool, canBeFound: Bool) -> Bool {
-        notePasswordField(turn)
+    /// unless they were `copied` and the overlay said so.
+    private func savesHandedBack(_ turn: DictationTurn, accepted: Bool, copied: Bool, isSaid: Bool) -> Bool {
+        // Said means no newer dictation has the overlay, so the field is beside these words even if
+        // pausing has let them go.
+        if isSaid, inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
         guard turn.wasBesidePasswordField else { return true }
-        return accepted && !canBeFound
+        return accepted && !(copied && isSaid)
     }
 
-    /// Says why a dictation's words did not go in. An older one, or one let go by pausing, is heard
-    /// only if no other dictation has the overlay. Returns whether it was said.
+    /// Says why a dictation's words did not go in, and returns whether it could.
     private func say(_ message: String, about turn: DictationTurn) -> Bool {
-        guard isCurrent(turn) else { return sayBetweenDictations(message) }
+        guard isCurrent(turn) else { return sayLate(message) }
         show(.failed(message: message))
         hide(after: HUDCopy.rescueDuration)
         return true
+    }
+
+    /// For a dictation that another has replaced, or that pausing let go. What a newer one is
+    /// showing stays, its last message included.
+    private func sayLate(_ message: String) -> Bool {
+        hud == .hidden && sayBetweenDictations(message)
     }
 
     // MARK: Preview keys

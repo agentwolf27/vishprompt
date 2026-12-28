@@ -1217,6 +1217,33 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
     }
 
+    func testPausingFromAnotherWindowBesideAPasswordFieldSavesNothing() async throws {
+        try await firstIsOnItsCard(in: FocusContext(bundleIdentifier: "com.example.not-in-front"))
+        controller.handlePreview(.insert)
+        controller.stop()
+        secureInput = true
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+    }
+
+    func testAPasteThatFailsLateLeavesTheNewOnesMessageUp() async throws {
+        try await firstIsAcceptedWithReturn()
+        try await startSecond()
+        speech.release("")
+        try await until("the second says it heard nothing") { self.controller.hud != .transcribing }
+        let message = controller.hud
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, message)
+    }
+
     func testASmartPasteThatFailsAfterPausingSaysTheClipIsStillThere() async throws {
         try await firstIsASmartPaste()
         generator.release(.success("the clip as a list"))
