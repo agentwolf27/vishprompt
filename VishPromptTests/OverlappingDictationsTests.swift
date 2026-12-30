@@ -22,10 +22,13 @@ final class OverlappingDictationsTests: XCTestCase {
     private var capture: AudioCapture!
     private var controller: DictationController!
     private var copied: [String] = []
+    /// Copies marked as secret, which clipboard managers skip.
+    private var marked: [String] = []
     private var held: CGEventFlags = []
     /// How often a paste has looked at the held keys: above zero, one is waiting for them.
     private var heldReads = 0
     private var secureInput = false
+    private var shortCancels = 0
     private var trusted = true
     private var frontApp: pid_t = 1
     /// Runs once, the next time the app asks whether a password field has the keyboard.
@@ -47,9 +50,11 @@ final class OverlappingDictationsTests: XCTestCase {
         poster = HookedPoster(pasteboard: pasteboard)
         capture = AudioCapture()
         copied = []
+        marked = []
         held = []
         heldReads = 0
         secureInput = false
+        shortCancels = 0
         trusted = true
         frontApp = 1
         onNextSecureCheck = nil
@@ -62,7 +67,7 @@ final class OverlappingDictationsTests: XCTestCase {
         controller = nil
     }
 
-    private func build(policy: PasteRestorePolicy) {
+    private func build(policy: PasteRestorePolicy, previewLifetime: TimeInterval = 90) {
         let consent = SmartPasteConsent(defaults: defaults)
         _ = consent.requestPermission(for: .subscription)
         let generator = generator!
@@ -92,7 +97,11 @@ final class OverlappingDictationsTests: XCTestCase {
             surroundings: .init(
                 capture: capture,
                 history: history,
-                copyForUser: { [weak self] in self?.copied.append($0) },
+                copyForUser: { [weak self] in
+                    if $1 { self?.marked.append($0) } else { self?.copied.append($0) }
+                },
+                previewLifetime: previewLifetime,
+                countShortCancel: { [weak self] in self?.shortCancels += 1 },
                 showsOverlay: false,
                 readClipboard: { [pasteboard] in ClipboardReader.read(from: pasteboard!) }
             )
@@ -669,6 +678,36 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(copied, [])
     }
 
+    // MARK: "Copy" in the menu
+
+    func testCopyCopiesTheLastDictation() async throws {
+        try save("the last words")
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, ["the last words"])
+    }
+
+    func testCopyWithNoDictationsSaysSo() {
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+    }
+
+    func testCopySaysSoWhenHistoryCannotBeRead() async throws {
+        try await history.write { try $0.execute(sql: "DROP TABLE dictation") }
+        controller.copyLastDictation()
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.historyUnreadableForCopy))
+    }
+
+    func testCopyWithNoDictationsLeavesTheOneInProgressAlone() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        controller.copyLastDictation()
+        XCTAssertEqual(controller.hud, .transcribing)
+        XCTAssertEqual(copied, [])
+    }
+
     // MARK: "Paste again" in the menu
 
     func testPasteAgainPastesTheLastDictation() async throws {
@@ -810,6 +849,268 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(copied, ["the old words"])
     }
 
+    // MARK: Words a password field was beside
+
+    /// The field had the keyboard while the words were said, and was gone by the end.
+    func testAPasswordFieldThatCameAndWentDuringARecordingKeepsNothing() async throws {
+        longRecording()
+        secureInput = true
+        controller.meterTick()
+        secureInput = false
+        controller.handle(.discardCapture(reason: .escape))
+        await settle(0.2)
+        XCTAssertEqual(speech.received.count, 0, "words said beside a password field were transcribed")
+        speech.release("the old words")
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    func testAPasswordFieldAtKeyDownKeepsNothing() async throws {
+        secureInput = true
+        longRecording()
+        secureInput = false
+        controller.handle(.discardCapture(reason: .escape))
+        await settle(0.2)
+        XCTAssertEqual(speech.received.count, 0, "words said beside a password field were transcribed")
+        speech.release("the old words")
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    /// The same recording, finished normally and dropped by the next one.
+    func testWordsDroppedAfterAPasswordFieldCameAndWentAreNotSaved() async throws {
+        keyDown("First")
+        secureInput = true
+        controller.meterTick()
+        secureInput = false
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        keyDown("Second")
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+    }
+
+    /// Those words may still be asked for: inserted elsewhere, they are saved like any other.
+    func testWordsInsertedAfterAPasswordFieldWentAwayAreSaved() async throws {
+        keyDown("First")
+        secureInput = true
+        controller.meterTick()
+        secureInput = false
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await until("the first is in history") { try self.rows().count == 1 }
+        XCTAssertEqual(try rows().first?.status, .inserted)
+        XCTAssertEqual(poster.pasted, ["the old words"])
+    }
+
+    func testACancelledRecordingIsNotKeptWhenAPasswordFieldAppears() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        speech.release("the old words")
+        try await until("the overlay says so") { self.controller.hud == .cancelled }
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    func testACancelledRecordingDroppedBesideAPasswordFieldIsNotKept() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        keyDown("Second")
+        secureInput = false
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words dropped beside a password field were saved")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    /// A field that has the keyboard during the next one says nothing about these words.
+    func testACancelledRecordingIsKeptWhenTheFieldBelongsToTheNextOne() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        keyDown("Second")
+        secureInput = true
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    func testACardThatTimesOutBesideAPasswordFieldIsCopiedMarked() async throws {
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3), previewLifetime: 0.4)
+        try await firstIsOnItsCard()
+        secureInput = true
+        try await until("the card gives up") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.previewExpired(isPaste: false)))
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0)
+    }
+
+    func testACardThatTimesOutElsewhereIsCopiedPlainly() async throws {
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3), previewLifetime: 0.4)
+        try await firstIsOnItsCard()
+        try await until("the card gives up") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(marked, [])
+    }
+
+    /// Escape reaches the app once the field is gone, but the words were still said beside it.
+    func testEscapeOnACardOfWordsSaidBesideAPasswordFieldSavesNothing() async throws {
+        secureInput = true
+        try await firstIsOnItsCard()
+        secureInput = false
+        controller.handlePreview(.cancel)
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words said beside a password field were saved")
+    }
+
+    func testEscapeOnACardElsewhereSavesIt() async throws {
+        try await firstIsOnItsCard()
+        controller.handlePreview(.cancel)
+        try await firstIsKept("the old words")
+    }
+
+    func testAFailedRewriteBesideAPasswordFieldIsCopiedMarked() async throws {
+        compiler.fails = true
+        try await firstIsBeingRewritten()
+        secureInput = true
+        compiler.release("")
+        try await until("the words are handed back") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["um so the first thing I would like to say is quite a bit longer than this"])
+        XCTAssertEqual(try rows().count, 0)
+    }
+
+    func testAFailedRewriteElsewhereIsCopiedPlainly() async throws {
+        compiler.fails = true
+        try await firstIsBeingRewritten()
+        compiler.release("")
+        try await until("the words are handed back") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, ["um so the first thing I would like to say is quite a bit longer than this"])
+        XCTAssertEqual(marked, [])
+    }
+
+    /// The keystroke failed, and by then a password field had the keyboard.
+    func testAFailedPasteBesideAPasswordFieldIsCopiedMarkedAndNotSaved() async throws {
+        try await firstIsAcceptedWithReturn()
+        secureInput = true
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await until("the words are handed back") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+    }
+
+    /// Nothing on screen says they were handed back, so accepted words are saved as well.
+    func testAFailedPasteBesideAPasswordFieldDuringTheNextOneIsSaved() async throws {
+        try await firstIsAcceptedWithReturn()
+        try await startSecond()
+        secureInput = true
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(marked, ["the old words"])
+    }
+
+    /// The user went to another app, and the field with the keyboard there takes passwords.
+    func testMovingToAPasswordFieldInAnotherAppIsCopiedMarkedAndNotSaved() async throws {
+        let shaped = FocusContext(bundleIdentifier: "com.example.not-in-front")
+        keyDown("First", in: shaped)
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        speech.release("the old words")
+        try await until("the words are handed back") { !(self.copied + self.marked).isEmpty }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+        XCTAssertEqual(poster.pasted, [])
+    }
+
+    func testMovingToAnotherAppCopiesPlainlyAndSaves() async throws {
+        let shaped = FocusContext(bundleIdentifier: "com.example.not-in-front")
+        keyDown("First", in: shaped)
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(marked, [])
+    }
+
+    /// An accepted Smart Paste is not copied, because the clipboard still holds the user's clip. So
+    /// history is the only place it can go, whatever was in front while the words were said.
+    func testAnAcceptedSmartPasteThatFindsAnotherAppIsSavedAfterAPasswordField() async throws {
+        try await firstIsASmartPaste(in: FocusContext(bundleIdentifier: "com.example.not-in-front"), afterPasswordField: true)
+        try await firstsSmartPasteIsAcceptedAndKept(as: .cancelled)
+    }
+
+    func testAnAcceptedSmartPasteThatFailsIsSavedAfterAPasswordField() async throws {
+        try await firstIsASmartPaste(afterPasswordField: true)
+        trusted = false
+        try await firstsSmartPasteIsAcceptedAndKept(as: .failed)
+    }
+
+    private func firstsSmartPasteIsAcceptedAndKept(as status: DictationRecord.Status) async throws {
+        XCTAssertTrue(controller.current.wasBesidePasswordField, "the field was not seen, so this proves nothing")
+        generator.release(.success("the clip as a list"))
+        try await until("its card is up") {
+            if case .preview = self.controller.hud { return true }
+            return false
+        }
+        controller.handlePreview(.insert)
+        let first = try await firstIsKept("make this a list", as: status)
+        XCTAssertEqual(first.compiledText, "the clip as a list")
+        XCTAssertEqual(copied + marked, [], "the user's clip was replaced")
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+        XCTAssertEqual(poster.pasted, [])
+    }
+
+    /// A paste waits for held keys to come up, and a password field can take the keyboard meanwhile.
+    func testAPasswordFieldThatAppearsWhileThePasteWaitsGetsNothing() async throws {
+        held = .maskShift
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await until("the paste is waiting") { self.heldReads > 0 }
+        secureInput = true
+        held = []
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            if case .inserted = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(poster.pasted, [], "the words went into a password field")
+        XCTAssertEqual(pasteboard.string(forType: .string), "the old words")
+        XCTAssertTrue(pasteboard.types?.contains(ClipboardReader.concealedType) ?? false)
+        XCTAssertEqual(copied, [])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words refused by a password field were saved")
+    }
+
+    func testPasteAgainAfterMovingToAPasswordFieldIsCopiedMarked() async throws {
+        try save("the last words")
+        frontApp = 2
+        secureInput = true
+        await controller.pasteAgain(into: 1)
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the last words"])
+    }
+
     /// Nothing may be typed, and no card may come up, once the app is paused. The words are kept.
     func testPausingInTheLastFractionOfASecondKeepsTheWords() async throws {
         keyDown("First")
@@ -856,6 +1157,291 @@ final class OverlappingDictationsTests: XCTestCase {
         await settle(0.2)
         XCTAssertEqual(try rows().count, 1, "saved twice")
         XCTAssertEqual(poster.pasted, ["the old words"])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The clipboard has just been replaced, and paused or not the user has to be told.
+    func testAPasteThatFailsAfterPausingSaysSo() async throws {
+        try await firstIsAcceptedWithReturn()
+        controller.stop()
+        XCTAssertEqual(controller.hud, .hidden, "a message that comes now would be dropped")
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.insertFailed(
+            InsertionError.eventCreationFailed.localizedDescription, isPaste: false
+        )))
+    }
+
+    /// Pausing from the app's own window puts that window in front, so the words have nowhere to go.
+    func testPausingFromAnotherWindowSaysTheWordsWereCopied() async throws {
+        try await firstIsOnItsCard(in: FocusContext(bundleIdentifier: "com.example.not-in-front"))
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await firstIsKept("the old words")
+        XCTAssertEqual(poster.pasted, [])
+        XCTAssertEqual(copied, ["the old words"])
+        guard case let .failed(message) = controller.hud else { return XCTFail("nothing said the clipboard was replaced") }
+        XCTAssertTrue(message.contains("isn't in front any more"), message)
+    }
+
+    /// Copied and said to be, so there is no reason to save what may be private.
+    func testAPasteRefusedByAPasswordFieldAfterPausingSaysSoAndSavesNothing() async throws {
+        try await firstIsOnItsCard()
+        secureInput = true
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(pasteboard.string(forType: .string), "the old words")
+        XCTAssertTrue(pasteboard.types?.contains(ClipboardReader.concealedType) ?? false)
+        XCTAssertEqual(poster.pasted, [])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words refused by a password field were saved")
+    }
+
+    func testAFailedPasteBesideAPasswordFieldAfterPausingIsCopiedMarkedAndNotSaved() async throws {
+        try await firstIsAcceptedWithReturn()
+        controller.stop()
+        secureInput = true
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+    }
+
+    func testPausingFromAnotherWindowBesideAPasswordFieldSavesNothing() async throws {
+        try await firstIsOnItsCard(in: FocusContext(bundleIdentifier: "com.example.not-in-front"))
+        controller.handlePreview(.insert)
+        controller.stop()
+        secureInput = true
+        try await until("the overlay says so") {
+            if case .failed = self.controller.hud { return true }
+            return false
+        }
+        XCTAssertEqual(copied, [], "a clipboard manager would keep these words")
+        XCTAssertEqual(marked, ["the old words"])
+        await settle(0.2)
+        XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
+    }
+
+    func testPausingWhileTranscribingSavesNothingWhenAPasswordFieldAppears() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    func testPausingWhileRewritingSavesNothingWhenAPasswordFieldAppears() async throws {
+        try await firstIsBeingRewritten()
+        controller.stop()
+        secureInput = true
+        compiler.release("The first thing.")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The last fraction of a second is transcribed only after pausing.
+    func testPausingInTheLastFractionOfASecondSavesNothingWhenAPasswordFieldAppears() async throws {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.finishCapture(modifiers: .shift)
+        controller.stop()
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    /// Paused, and then another began: a field that has the keyboard now is beside that one.
+    func testWordsLeftByPausingAreKeptWhenTheFieldBelongsToTheNextOne() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        keyDown("Second")
+        secureInput = true
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    func testAPasteThatFailsLateLeavesTheNewOnesMessageUp() async throws {
+        try await firstIsAcceptedWithReturn()
+        try await startSecond()
+        speech.release("")
+        try await until("the second says it heard nothing") { self.controller.hud != .transcribing }
+        let message = controller.hud
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, message)
+    }
+
+    /// "Cancelled" is about the newer one, which is over. That the clipboard changed matters more.
+    func testAPasteThatFailsWhileTheNextOneSaysCancelledSaysSo() async throws {
+        try await firstIsAcceptedWithReturn()
+        keyDown("Second")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .escape))
+        XCTAssertEqual(controller.hud, .cancelled)
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        let message = HUDState.failed(message: HUDCopy.insertFailed(
+            InsertionError.eventCreationFailed.localizedDescription, isPaste: false
+        ))
+        XCTAssertEqual(controller.hud, message)
+        await settle(0.9)
+        XCTAssertEqual(controller.hud, message, "hidden when \"Cancelled\" would have been")
+    }
+
+    // MARK: An older paste that fails under a newer one's words
+
+    func testAPasteThatFailsLateLeavesTheNewOnesWordsOnTheClipboard() async throws {
+        try await firstIsAcceptedWithReturn()
+        try await secondIsKeptAndCopied()
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", of: 2, as: .failed)
+        XCTAssertEqual(copied + marked, ["the new words"], "the overlay says the new words are copied")
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+    }
+
+    /// Without history the clipboard is the only place left for the older words.
+    func testAPasteThatFailsLateIsCopiedWhenThereIsNoHistory() async throws {
+        history = nil
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3))
+        try await firstIsAcceptedWithReturn()
+        try await secondIsKeptAndCopied()
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await until("the old words are copied") { self.copied == ["the new words", "the old words"] }
+        XCTAssertEqual(marked, [])
+    }
+
+    /// Beside a password field accepted words are saved only if the clipboard does not have them.
+    func testAnAcceptedPasteBesideAPasswordFieldThatIsNotCopiedIsSaved() async throws {
+        secureInput = true
+        try await firstIsOnItsCard()
+        secureInput = false
+        poster.holdsNext = true
+        controller.handlePreview(.insert)
+        try await until("it is pasting") { self.poster.pasted.count == 1 }
+        try await secondIsKeptAndCopied()
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", of: 2, as: .failed)
+        XCTAssertEqual(copied + marked, ["the new words"])
+    }
+
+    func testAPasteThatFindsAnotherAppLateLeavesTheNewOnesWordsOnTheClipboard() async throws {
+        let shaped = FocusContext(bundleIdentifier: "com.example.not-in-front")
+        try await whileTheClipboardIsBusy {
+            try await self.firstIsOnItsCard(in: shaped)
+            self.controller.handlePreview(.insert)
+            try await self.secondIsKeptAndCopied()
+        }
+        try await firstIsKept("the old words", of: 2)
+        XCTAssertEqual(copied + marked, ["the new words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+        XCTAssertEqual(poster.pasted, [])
+    }
+
+    func testAPasteRefusedLateByAPasswordFieldLeavesTheNewOnesWordsOnTheClipboard() async throws {
+        try await whileTheClipboardIsBusy {
+            try await self.firstIsOnItsCard()
+            self.controller.handlePreview(.insert)
+            try await self.secondIsKeptAndCopied()
+            self.secureInput = true
+        }
+        try await firstIsKept("the old words", of: 2, as: .failed)
+        XCTAssertEqual(copied + marked, ["the new words"])
+        XCTAssertEqual(pasteboard.string(forType: .string), clip, "the refused words went on the clipboard")
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+        XCTAssertEqual(poster.pasted, [])
+    }
+
+    /// Here the clipboard is the only place the new words are.
+    func testAPasteThatFailsLateLeavesTheWordsOfARewriteThatFailed() async throws {
+        try await firstIsAcceptedWithReturn()
+        let said = "um so the second thing I would like to say is quite a bit longer than this"
+        compiler.fails = true
+        keyDown("Second")
+        controller.finish(samples: [2], modifiers: .none)
+        try await until("the second is transcribing") { self.speech.waiting == 1 }
+        speech.release(said)
+        try await until("the second is being rewritten") { self.compiler.waiting == 1 }
+        compiler.release("")
+        try await until("the second is handed back") { self.copied == [said] }
+        let message = controller.hud
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied + marked, [said])
+        XCTAssertEqual(controller.hud, message)
+    }
+
+    func testAPasteThatFailsLateLeavesTheWordsOfACardThatTimedOut() async throws {
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3), previewLifetime: 2)
+        try await firstIsAcceptedWithReturn()
+        keyDown("Second", source: .palmDouble)
+        controller.finish(samples: [2], modifiers: .shift)
+        try await until("the second is transcribing") { self.speech.waiting == 1 }
+        speech.release("the new words")
+        try await until("its card gives up") { self.copied == ["the new words"] }
+        let message = HUDState.failed(message: HUDCopy.previewExpired(isPaste: false))
+        XCTAssertEqual(controller.hud, message)
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied + marked, ["the new words"])
+        XCTAssertEqual(controller.hud, message)
+    }
+
+    /// The message about the new words has been replaced by one that says nothing of them.
+    func testAPasteThatFailsLateIsCopiedOnceTheMessageAboutTheNewWordsIsGone() async throws {
+        try await firstIsAcceptedWithReturn()
+        try await secondIsKeptAndCopied()
+        try await until("the second is in history") { try self.rows().count == 1 }
+        try await history.write { _ = try DictationRecord.deleteAll($0) }
+        controller.copyLastDictation()
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the new words", "the old words"])
+    }
+
+    func testASmartPasteThatFailsAfterPausingSaysTheClipIsStillThere() async throws {
+        try await firstIsASmartPaste()
+        generator.release(.success("the clip as a list"))
+        try await until("its card is up") {
+            if case .preview = self.controller.hud { return true }
+            return false
+        }
+        trusted = false
+        controller.handlePreview(.insert)
+        controller.stop()
+        try await firstIsKept("make this a list", as: .failed)
+        XCTAssertEqual(copied + marked, [], "the user's clip was replaced")
+        XCTAssertEqual(pasteboard.string(forType: .string), clip)
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.insertFailed(
+            InsertionError.notTrusted.localizedDescription, isPaste: true
+        )))
     }
 
     /// Left recording, the first press after resuming would end a dictation nobody is making.
@@ -866,7 +1452,104 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertTrue(monitor.isRecording)
         monitor.stop()
         XCTAssertFalse(monitor.isRecording)
-        XCTAssertEqual(actions.withLock { $0.last }, .discardCapture(reason: .escape))
+        XCTAssertEqual(actions.withLock { $0.last }, .discardCapture(reason: .paused), "Home counts Escapes, and this is not one")
+    }
+
+    func testPausingAShortRecordingIsNotCountedAsACancel() {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .paused))
+        XCTAssertEqual(shortCancels, 0)
+        XCTAssertFalse(capture.isCapturing)
+        XCTAssertEqual(controller.hud, .cancelled)
+    }
+
+    func testEscapeOnAShortRecordingIsCounted() {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .escape))
+        XCTAssertEqual(shortCancels, 1)
+        XCTAssertEqual(controller.hud, .cancelled)
+    }
+
+    func testPausingALongRecordingKeepsIt() async throws {
+        longRecording()
+        controller.handle(.discardCapture(reason: .paused))
+        capture.shutdown()
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(shortCancels, 0)
+    }
+
+    func testPausingWhileACancelledRecordingIsTranscribedSaysItWasKept() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        XCTAssertEqual(controller.hud, .hidden)
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+    }
+
+    /// Pause, Resume, Pause, all before the words are ready.
+    func testPausingTwiceStillSaysACancelledRecordingWasKept() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        controller.stop()
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+    }
+
+    func testACancelledRecordingIsNotKeptWhenAPasswordFieldAppearsAfterPausing() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The clipboard belongs to the newer one, even once it has left the screen.
+    func testACancelledRecordingLeftByPausingStaysOffTheClipboardOnceAnotherHasRun() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        try await startSecond()
+        speech.releaseLatest("the new words")
+        try await until("the second has come and gone") { try self.rows().count == 1 && self.controller.hud == .hidden }
+        speech.release("the old words")
+        try await firstIsKept("the old words", of: 2)
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// Nothing is copied unless the overlay can say so.
+    func testACancelledRecordingLeftByPausingLeavesAnotherMessageUp() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        controller.copyLastDictation()
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
     }
 
     func testPausingWithNothingInProgressSaysNothing() {
@@ -911,6 +1594,29 @@ final class OverlappingDictationsTests: XCTestCase {
         }
     }
 
+    /// A long recording ended with Escape: in History, on the clipboard, and the overlay says so.
+    private func secondIsKeptAndCopied() async throws {
+        keyDown("Second")
+        controller.keepCancelled([2])
+        try await until("the second is transcribing") { self.speech.waiting == 1 }
+        speech.release("the new words")
+        try await until("the overlay says it is copied") {
+            self.controller.hud == .failed(message: HUDCopy.cancelledKept)
+        }
+        XCTAssertEqual(copied + marked, ["the new words"])
+    }
+
+    /// Something else is using the clipboard, so a paste accepted meanwhile waits until `steps` are done.
+    private func whileTheClipboardIsBusy(_ steps: () async throws -> Void) async throws {
+        let busy = Gate<Bool>()
+        let other = Task { await ClipboardTurns.shared.take { await busy.value() } }
+        defer { busy.open(true) }
+        try await until("the clipboard is busy") { busy.isWaiting }
+        try await steps()
+        busy.open(true)
+        _ = await other.value
+    }
+
     /// Hands-free for longer than the length a cancelled recording is kept from.
     private func longRecording() {
         keyDown("First")
@@ -927,8 +1633,10 @@ final class OverlappingDictationsTests: XCTestCase {
         try await until("the first is being rewritten") { self.compiler.waiting == 1 }
     }
 
-    private func firstIsASmartPaste() async throws {
-        keyDown("First")
+    private func firstIsASmartPaste(in context: FocusContext = .unknown, afterPasswordField: Bool = false) async throws {
+        secureInput = afterPasswordField
+        keyDown("First", in: context)
+        secureInput = false
         controller.use(clip: Task { .text("one two three") })
         controller.finish(samples: [1], modifiers: .none)
         try await until("the first is transcribing") { self.speech.waiting == 1 }
@@ -958,8 +1666,8 @@ final class OverlappingDictationsTests: XCTestCase {
         try await until("it is pasting") { self.poster.pasted.count == 1 }
     }
 
-    private func firstIsOnItsCard() async throws {
-        keyDown("First", source: .palmDouble)
+    private func firstIsOnItsCard(in context: FocusContext = .unknown) async throws {
+        keyDown("First", source: .palmDouble, in: context)
         controller.finish(samples: [1], modifiers: .shift)
         try await until("the first is transcribing") { self.speech.waiting == 1 }
         speech.release("the old words")
@@ -1093,6 +1801,7 @@ private final class HeldCompiler: PromptCompiling, @unchecked Sendable {
     var stopsWhenCancelled = false
     /// Notes the words as sent to Claude, as the real one does.
     var sends = false
+    var fails = false
 
     var waiting: Int { lock.withLock { calls.filter(\.gate.isWaiting).count } }
 
@@ -1102,6 +1811,7 @@ private final class HeldCompiler: PromptCompiling, @unchecked Sendable {
         lock.withLock { calls.append(call) }
         let text = await call.gate.value()
         if stopsWhenCancelled { try Task.checkCancellation() }
+        if fails { throw URLError(.notConnectedToInternet) }
         return CompiledPrompt(text: text, level: request.level)
     }
 

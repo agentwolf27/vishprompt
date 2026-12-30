@@ -24,8 +24,12 @@ final class HistoryReuse {
     @ObservationIgnored private var target: NSRunningApplication?
     @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var clearTask: Task<Void, Never>?
+    @ObservationIgnored private let inserter: Inserter
+    @ObservationIgnored private let copyForUser: @MainActor (String, Bool) -> Void
 
-    init() {
+    init(inserter: Inserter? = nil, copyForUser: (@MainActor (String, Bool) -> Void)? = nil) {
+        self.inserter = inserter ?? Inserter()
+        self.copyForUser = copyForUser ?? { TextRescue.copy($0, concealed: $1) }
         noteFront(NSWorkspace.shared.frontmostApplication)
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -75,19 +79,32 @@ final class HistoryReuse {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             guard front else {
-                TextRescue.copy(text)
+                handBack(text)
                 show(.failed(app: name, reason: "it didn't come to the front"))
                 return
             }
-            do {
-                try await Inserter().paste(text, into: target.processIdentifier)
-                show(.pasted(app: name))
-                if let id { onSignal?(.pastedAgain(id: id)) }
-            } catch {
-                TextRescue.copy(text)
-                show(.failed(app: name, reason: error.localizedDescription))
-            }
+            await paste(text, into: target.processIdentifier, named: name, id: id)
         }
+    }
+
+    /// The last step of "Paste again", once the app has the keyboard.
+    func paste(_ text: String, into app: pid_t, named name: String, id: String? = nil) async {
+        do {
+            try await inserter.paste(text, into: app)
+            show(.pasted(app: name))
+            if let id { onSignal?(.pastedAgain(id: id)) }
+        } catch {
+            // A password field refused them, and the copy it leaves is already marked as secret.
+            if case InsertionError.secureInputActive = error {} else {
+                handBack(text)
+            }
+            show(.failed(app: name, reason: error.localizedDescription))
+        }
+    }
+
+    /// Copies words that could not be pasted, marked as secret if a password field has the keyboard.
+    private func handBack(_ text: String) {
+        copyForUser(text, inserter.isBesidePasswordField)
     }
 
     private func show(_ outcome: HistoryReuseOutcome) {

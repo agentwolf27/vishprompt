@@ -966,3 +966,100 @@ no message.
 Older, still open: words can still be saved or copied beside a password field if it takes the
 keyboard while a long cancelled recording is transcribed, if it comes and goes during a recording,
 or if a card times out or a rewrite fails there.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6)
+
+Closed the item left open in the previous entry: words said beside a password field could still be
+saved or copied plainly when the field was not in front at key-up. A field now counts if it had the
+keyboard at key-down, at any moment while recording, at key-up, or when the words are dropped or
+handed back. Words nobody accepted are then not saved, and a copy handed back is marked so clipboard
+managers skip it. Words that were inserted are still saved. A paste looks again after waiting for
+held keys, just before the keystroke.
+
+The first version lost an accepted Smart Paste: when it could not be pasted it was neither saved nor
+copied. The reviewer (Opus, wrote none of it) found that; it is now saved. Second read: READY.
+
+Evidence: new tests against the old behaviour, five test classes: "Executed 118 tests, with 33
+failures (1 unexpected)". Smart Paste tests before the correction: "Executed 122 tests, with 2
+failures (2 unexpected)". On `cc501d1`, `make test`: "Executed 783 tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried this with a real password field or microphone. A field that comes and
+goes within the first 150 ms of a Right Command or Right Option press, or after the key is up, is
+missed. While a card waits the field is looked for only when the card ends. In History, "Paste
+again" onto an app that never comes to the front has no test. Copies the user asks for stay plain.
+
+## 2026-12-24 — Claude (VishPrompt lead session, Opus 5.6)
+
+Two small fixes, on top of `fix/password-field-gaps`. The menu's "Last dictation → Copy" did nothing,
+silently, when History was empty or could not be read; it now says why, unless a dictation has the
+overlay. Pausing during a short recording was counted on Home as an Escape; it no longer is. A long
+recording is still kept when paused, and a short one still dropped. Reviewer (Opus, wrote none of
+it): READY, three nits; the wrong comment in `MenuBarView.swift` is corrected.
+
+Evidence: new tests against the old behaviour, two test classes: "Executed 130 tests, with 4
+failures (0 unexpected)". On `a213000`, `make test`: "Executed 790 tests, with 23 tests skipped and 0 failures". After the comment was corrected,
+`make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried either in the app. No test presses the menu item itself (the tests call
+the controller), and none pauses a short recording through the controller's own `stop()`. While a
+dictation has the overlay, a Copy that finds nothing still says nothing.
+
+## 2026-12-29 — Claude (VishPrompt lead session, Opus 5.6)
+
+Pausing while a dictation is being pasted, on top of `fix/menu-copy-and-pause-count`. If that paste
+then failed, nothing said so: the overlay was already gone. It now says the words were copied, also
+when a password field refuses them, when another window is in front, and for Smart Paste. It never
+covers a newer dictation's overlay or last message. Beside a password field the words are copied,
+marked private and kept out of History, as without a pause. Built by Opus 5.6. Reviewer (Opus, wrote
+none of it): first round two problems, both fixed; second round READY.
+
+Evidence: new tests against the old code, `make test-class C=OverlappingDictationsTests`: "Executed
+94 tests, with 7 failures (3 unexpected)", six tests. On `925b215`, `make test`: "Executed 797
+tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried it in the app. Two accepted dictations beside a password field that
+both fail within about three seconds of a pause can lose the first one's words. A failure while
+"cancelled" is showing is copied and saved, but not announced.
+
+## 2026-12-30 — Claude (VishPrompt lead session, Opus 5.6)
+
+Two gaps in what the app says, on top of `fix/failed-paste-after-pause`. Escape on a recording over
+30 seconds, then pausing while it was transcribed, saved the words but neither copied them nor said
+so; it now does both, unless another dictation has started since or another message is up. A password
+field that comes up after the pause now keeps those words out of History too. And a paste that fails
+while the next dictation says "Cancelled" is now announced, which closes the last gap in the entry of
+2026-12-29. Built by Opus 5.6. Reviewer (Opus, wrote none of it, by reading only): READY.
+
+Evidence: new tests against the old controller, `make test-class C=OverlappingDictationsTests`:
+"Executed 100 tests, with 7 failures (0 unexpected)", four tests; the other two new ones guard
+against copying too much and pass there too. On `edb3a08`, `make test`: "Executed 803 tests, with 23
+tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried either in the app, and no test goes from a real Escape through to
+pausing. Two older gaps the reviewer found, left alone: an ordinary dictation still being transcribed
+at the pause is saved in History even if a password field comes up before its words are ready; and an
+older paste that fails while "kept and copied" is showing replaces those words on the clipboard
+without saying so (both are in History).
+
+## 2026-12-30 — Claude (VishPrompt lead session, Opus 5.6)
+
+The two older gaps in the entry above, on top of `fix/escape-then-pause`. Pausing while a dictation is
+being transcribed or rewritten no longer saves its words if a password field has come up by the time
+they are ready. And an older paste that fails while a message says a newer recording was copied now
+leaves the newer words on the clipboard; the older ones go to History. With no history open, the older
+words are copied as before, since they would otherwise be lost. A failed paste also no longer puts the
+old clipboard back over something copied since. Built by Opus 5.6. Reviewer (Opus, wrote none of it, by
+reading only): READY, with the no-history case to guard; READY again after that fix.
+
+Evidence: new tests against the old code, `make test-class C=OverlappingDictationsTests`: "Executed
+111 tests, with 9 failures (0 unexpected)"; `make test-class C=InserterTests`: "Executed 14 tests,
+with 1 failure (0 unexpected)". The no-history test against `1fe3878`: "Executed 112 tests, with 1
+failure (1 unexpected)". Three other new tests are guards and pass on the old code. On `b371937`,
+`make test`: "Executed 817 tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD
+SUCCEEDED **".
+
+Not covered: nobody has tried either in the app. A password field that comes and goes before the words
+are ready is not noticed. Once the message about the newer words has gone, or a third dictation has
+taken its place, an older failure still replaces them on the clipboard. If history is open but saving
+fails, the older words are lost. An older edit or Smart Paste kept off the clipboard is saved with
+secrets removed. Two failed dictations beside a password field: left alone, Vish's choice.

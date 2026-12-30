@@ -40,7 +40,10 @@ final class DictationController {
     /// The history to write to. Nil means the app's own, once it has been opened.
     @ObservationIgnored private let history: DatabaseQueue?
     /// Hands words back on the clipboard when they could not be inserted.
-    @ObservationIgnored private let copyForUser: @MainActor (String) -> Void
+    @ObservationIgnored private let copyForUser: @MainActor (String, Bool) -> Void
+    /// How long a card waits for an answer before it lets the preview keys go.
+    @ObservationIgnored private let previewLifetime: TimeInterval
+    @ObservationIgnored private let countShortCancel: @MainActor () -> Void
     /// False in tests, which read `hud` and put nothing on the user's screen.
     @ObservationIgnored private let showsOverlay: Bool
     @ObservationIgnored private var panel: HUDPanel?
@@ -49,6 +52,12 @@ final class DictationController {
 
     /// The dictation the overlay belongs to. Replaced at every key-down.
     @ObservationIgnored private(set) var current = DictationTurn()
+    /// The dictation that pausing let go, until another one starts. The overlay is free for what
+    /// became of its words, and a password field in front now is beside them.
+    @ObservationIgnored private weak var pausedTurn: DictationTurn?
+    /// The last message to say that a dictation's words were copied before any paste was tried, or
+    /// after its rewrite failed, and whose they were.
+    @ObservationIgnored private var saidCopied: (number: Int, message: HUDState)?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
     @ObservationIgnored private var activeWork: Task<Void, Never>?
@@ -157,7 +166,11 @@ final class DictationController {
         var streaming = StreamingTranscriber()
         /// Nil means the app's own history.
         var history: DatabaseQueue?
-        var copyForUser: @MainActor (String) -> Void = { TextRescue.copy($0) }
+        /// The words, and whether to mark them as secret so clipboard managers skip them.
+        var copyForUser: @MainActor (String, Bool) -> Void = { TextRescue.copy($0, concealed: $1) }
+        var previewLifetime: TimeInterval = 90
+        /// A short dictation was cancelled with Escape.
+        var countShortCancel: @MainActor () -> Void = { ShortCancelCounter().increment() }
         var showsOverlay = true
         var readClipboard: @MainActor () -> ClipContent = { ClipboardReader.read() }
     }
@@ -176,6 +189,8 @@ final class DictationController {
         self.streaming = surroundings.streaming
         self.history = surroundings.history
         self.copyForUser = surroundings.copyForUser
+        self.previewLifetime = surroundings.previewLifetime
+        self.countShortCancel = surroundings.countShortCancel
         self.showsOverlay = surroundings.showsOverlay
         self.readClipboard = surroundings.readClipboard
         self.transcriber = transcriber
@@ -242,10 +257,13 @@ final class DictationController {
         monitor.stop()
         if !isRecording {
             letGo()
+            // Not when pausing again with nothing started since.
+            if current.startedAt != nil { pausedTurn = current }
             current = DictationTurn()
             // The one started ahead for a Smart Paste or an edit; no longer current, it won't end it.
             CLIPrespawner.shared.discard()
-            hide(after: 0)
+            // At once: a paste that fails right after this has to find the overlay free.
+            hideNow()
         }
         clipboardWatcher.stop()
         capture.shutdown()
@@ -403,7 +421,8 @@ final class DictationController {
             // A long recording cancelled by Escape is kept: transcribed, saved, copied. Beside a
             // password field it is not. Escape can't reach the app there, but Pause can.
             let heldFor = elapsed
-            if reason == .escape, HUDCopy.keepsCancelled(seconds: heldFor), !inserter.isBesidePasswordField {
+            notePasswordField(current)
+            if reason == .escape || reason == .paused, HUDCopy.keepsCancelled(seconds: heldFor), !current.wasBesidePasswordField {
                 let samples = capture.stop()
                 stopMeter()
                 current.livePartial = ""
@@ -430,11 +449,11 @@ final class DictationController {
             case .noSpeech:
                 // A tap nobody meant, most likely. Nothing to say either.
                 hide(after: 0)
-            case .escape, .resynchronise:
+            case .escape, .paused, .resynchronise:
                 current.pasteRead = nil
                 current.editRead = nil
                 // A short cancel writes no row; it is counted, so Home can say how often.
-                if reason == .escape { ShortCancelCounter().increment() }
+                if reason == .escape { countShortCancel() }
                 show(.cancelled)
                 hide(after: 0.8)
             case .tooLong:
@@ -449,7 +468,7 @@ final class DictationController {
     }
 
     /// Abandons the current dictation, wherever it has got to. What was said still goes to history,
-    /// unless a password field is in front. The caller replaces `current` before anything can wait:
+    /// unless a password field was seen beside it. The caller replaces `current` before anything can wait:
     /// that is what stops the old one from being shown or inserted.
     private func letGo() {
         stopRewrite()
@@ -457,7 +476,7 @@ final class DictationController {
         // Its last words may still be arriving. What it recorded is taken from the microphone here:
         // if the next dictation's fails to start, key-up must not find those words and use them.
         let replaced = current
-        if inserter.isBesidePasswordField { replaced.wasBesidePasswordField = true }
+        notePasswordField(replaced)
         if capture.isCapturing {
             if postRoll != nil {
                 let samples = capture.stop()
@@ -469,7 +488,7 @@ final class DictationController {
         postRoll?.cancel()
         postRoll = nil
         // A card nobody answered is saved the way Escape saves it.
-        if let pending, !replaced.wasBesidePasswordField { recordCancelled(pending) }
+        if let pending { recordCancelled(pending) }
         // If the next microphone fails to start, no new preview replaces the old one.
         stopPreview(current)
         current.contextTask?.cancel()
@@ -492,6 +511,35 @@ final class DictationController {
         turn.recordedIdentity = AppIdentity.make(frontmost)
         turn.listeningApp = app
         current = turn
+        pausedTurn = nil
+        notePasswordField(turn)
+    }
+
+    /// Marks the words of the dictation on screen as private if a password field has the keyboard
+    /// now. A field seen once counts, however briefly: what was said beside it can't be told apart
+    /// from the rest. An older dictation is left as it is, because the field belongs to the newer.
+    private func notePasswordField(_ turn: DictationTurn) {
+        if isCurrent(turn) || turn === pausedTurn, inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+    }
+
+    /// Gives back words that were not inserted, on the clipboard. Beside a password field they are
+    /// marked as secret, so clipboard managers do not keep them.
+    private func handBack(_ words: String, of turn: DictationTurn) {
+        copyForUser(words, turn.wasBesidePasswordField || inserter.isBesidePasswordField)
+    }
+
+    /// Call it once the overlay says that this dictation's words are on the clipboard.
+    private func noteCopyIsSaid(of turn: DictationTurn) {
+        saidCopied = (turn.number, hud)
+    }
+
+    /// The overlay says that a newer dictation's words are on the clipboard. An older one that
+    /// fails now leaves them there, because nothing could say that they had been replaced, and goes
+    /// to history instead. One that history would not get is copied all the same.
+    private func leavesNewerCopy(_ turn: DictationTurn, accepted: Bool) -> Bool {
+        guard let saidCopied, (history ?? Database.queue) != nil,
+              accepted || !turn.wasBesidePasswordField else { return false }
+        return saidCopied.number > turn.number && saidCopied.message == hud
     }
 
     private func isCurrent(_ turn: DictationTurn) -> Bool { turn === current }
@@ -599,7 +647,7 @@ final class DictationController {
         // The last fraction of a second has been spoken but not yet delivered by the tap,
         // so stopping on the key-up alone truncates the final word.
         let turn = current
-        if inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+        notePasswordField(turn)
         postRoll = Task { [weak self] in
             guard let self else { return }
             let samples = await capture.stopAfterPostRoll()
@@ -634,7 +682,7 @@ final class DictationController {
         defer { if isCurrent(turn) { CLIPrespawner.shared.discard() } }
         // Whatever was transcribed, kept so a failure after this point can still hand it back.
         var spokenForThisRun = ""
-        if isCurrent(turn), inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+        notePasswordField(turn)
         do {
             // The streaming model runs alongside the capture purely to show words as they are
             // spoken. The final transcript comes from the batch model, deliberately.
@@ -802,6 +850,14 @@ final class DictationController {
                     self.hide(after: 0.8)
                     return
                 }
+                // The same rule as when it was cancelled: a password field may have come up since.
+                notePasswordField(turn)
+                guard !turn.wasBesidePasswordField else {
+                    guard isCurrent(turn), !Task.isCancelled else { return }
+                    self.show(.cancelled)
+                    self.hide(after: 0.8)
+                    return
+                }
                 // Another dictation may have started since. This one still goes to history, but
                 // it was cancelled, so it does not take the clipboard from behind the new one.
                 self.record(
@@ -812,10 +868,12 @@ final class DictationController {
                     status: .cancelled,
                     sends: turn.sends
                 )
-                guard isCurrent(turn), !Task.isCancelled else { return }
-                copyForUser(transcript.text)
-                self.show(.failed(message: HUDCopy.cancelledKept))
-                self.hide(after: HUDCopy.rescueDuration)
+                // Pausing cancels this task too, but leaves nobody else the clipboard belongs to.
+                guard turn === pausedTurn || (isCurrent(turn) && !Task.isCancelled) else { return }
+                if say(HUDCopy.cancelledKept, about: turn) {
+                    handBack(transcript.text, of: turn)
+                    noteCopyIsSaid(of: turn)
+                }
             } catch where Self.isCancellation(error) || !isCurrent(turn) {
             } catch {
                 self.show(.cancelled)
@@ -1240,7 +1298,10 @@ final class DictationController {
         accepted: Bool = false
     ) async throws {
         do {
-            try await inserter.insert(compiled.text, strategy: destination.strategy, confirm: { [weak self] in
+            try await inserter.insert(compiled.text, strategy: destination.strategy, leavesCopy: { [weak self] in
+                turn.isKeptOffClipboard = self?.leavesNewerCopy(turn, accepted: accepted) ?? false
+                return !turn.isKeptOffClipboard
+            }, confirm: { [weak self] in
                 // Asked again at the last moment. Return pressed on the card is the user's word
                 // that this goes in; without it, a dictation that was replaced stays out.
                 if !accepted { try self?.checkCurrent(turn) }
@@ -1260,40 +1321,32 @@ final class DictationController {
             // own clip is still there, and replacing it would lose the thing they copied.
             // A dictation or an edit hands its text back. A Smart Paste leaves the user's clip.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { copyForUser(compiled.text) }
-            if isCurrent(turn) {
-                show(.failed(message: HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip)))
-                hide(after: HUDCopy.rescueDuration)
+            let isCopied = !keepsClip && !leavesNewerCopy(turn, accepted: accepted)
+            if isCopied { handBack(compiled.text, of: turn) }
+            let isSaid = say(HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip), about: turn)
+            if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
+                record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .cancelled, sends: sends, paste: paste)
             }
-            record(
-                turn,
-                transcript: transcript,
-                compiled: compiled,
-                destination: destination,
-                status: .cancelled,
-                sends: sends,
-                paste: paste
-            )
             return
         } catch let error as InsertionError {
             if case .secureInputActive = error {
-                // The words are on the clipboard, and the overlay says so unless another
-                // dictation has it. Only then are they saved, and only if they were accepted:
-                // beside a password field they may be private, so nothing more is kept than it
-                // takes not to lose them.
-                if !isCurrent(turn), accepted {
+                turn.wasBesidePasswordField = true
+                // `report` says it for the current dictation, and nothing for any other.
+                let isCopied = !turn.isKeptOffClipboard
+                let isSaid = isCurrent(turn) || (isCopied && sayLate(HUDCopy.sentence(error.localizedDescription)))
+                if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
                     record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
                 }
                 throw error
             }
             // The paste itself failed. Hand the text back rather than losing it.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { copyForUser(compiled.text) }
-            if isCurrent(turn) {
-                show(.failed(message: HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip)))
-                hide(after: HUDCopy.rescueDuration)
+            let isCopied = !keepsClip && !leavesNewerCopy(turn, accepted: accepted)
+            if isCopied { handBack(compiled.text, of: turn) }
+            let isSaid = say(HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip), about: turn)
+            if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
+                record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             }
-            record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             return
         }
         turn.trace.mark(.inserted)
@@ -1304,6 +1357,31 @@ final class DictationController {
         record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .inserted, sends: sends, paste: paste)
         lastInsert = (id: turn.trace.id.uuidString, bundle: bundleIdentifier, at: Date())
         Log.timing.info("Dictation timings: \(turn.trace.summary(), privacy: .public)")
+    }
+
+    /// Whether words that could not be inserted go to history. Beside a password field they may be
+    /// private, so nothing more is kept than it takes not to lose them. Accepted words are saved
+    /// unless they were `copied` and the overlay said so.
+    private func savesHandedBack(_ turn: DictationTurn, accepted: Bool, copied: Bool, isSaid: Bool) -> Bool {
+        // Said means no newer dictation has the overlay, so the field is beside these words even if
+        // pausing has let them go.
+        if isSaid, inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+        guard turn.wasBesidePasswordField else { return true }
+        return accepted && !(copied && isSaid)
+    }
+
+    /// Says what became of a dictation's words, and returns whether it could.
+    private func say(_ message: String, about turn: DictationTurn) -> Bool {
+        guard isCurrent(turn) else { return sayLate(message) }
+        show(.failed(message: message))
+        hide(after: HUDCopy.rescueDuration)
+        return true
+    }
+
+    /// For a dictation that another has replaced, or that pausing let go. What a newer one is
+    /// showing stays, its last message included, unless that is only "Cancelled".
+    private func sayLate(_ message: String) -> Bool {
+        (hud == .hidden || hud == .cancelled) && sayBetweenDictations(message)
     }
 
     // MARK: Preview keys
@@ -1319,8 +1397,8 @@ final class DictationController {
             clearPending()
             // The compiled text was shaped for a particular app, and the preview may have sat
             // there while the user switched windows. `insert` re-checks the frontmost app
-            // immediately before pasting — a narrower window than checking here — and records
-            // the abandoned prompt in history rather than dropping it silently.
+            // immediately before pasting — a narrower window than checking here — and hands the
+            // abandoned prompt back or records it, rather than dropping it silently.
             //
             // Deliberately not held in `activeWork`. Insertion is chunked and sleeps between
             // chunks, so those sleeps are cancellation points: letting the next dictation
@@ -1341,8 +1419,9 @@ final class DictationController {
                     )
                 } catch {
                     self.report(error, in: pending.turn)
-                    // Nothing on screen says it failed when another dictation has the overlay.
-                    guard !self.isCurrent(pending.turn), !pending.turn.isSaved else { return }
+                    // Nothing on screen says it failed when another dictation has the overlay. For an
+                    // `InsertionError`, `insert` has already settled whether to save it.
+                    guard !self.isCurrent(pending.turn), !pending.turn.isSaved, !(error is InsertionError) else { return }
                     self.record(
                         pending.turn,
                         transcript: pending.transcript,
@@ -1504,28 +1583,44 @@ final class DictationController {
     private func startPreviewTimeout() {
         previewTimeout?.cancel()
         previewTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.previewLifetime))
+            try? await Task.sleep(for: .seconds(self?.previewLifetime ?? 0))
             guard !Task.isCancelled, let self, let pending = self.pending else { return }
             Log.app.info("Preview expired without an answer; releasing the preview keys")
             self.clearPending()
             let keepsClip = pending.paste.map { !$0.isEdit } ?? false
-            if !keepsClip { copyForUser(pending.compiled.text) }
+            if !keepsClip { handBack(pending.compiled.text, of: pending.turn) }
             self.show(.failed(message: HUDCopy.previewExpired(isPaste: keepsClip)))
+            if !keepsClip { noteCopyIsSaid(of: pending.turn) }
             self.hide(after: HUDCopy.rescueDuration)
         }
     }
 
-    /// How long a compiled prompt waits for Return before releasing the keyboard.
-    private static let previewLifetime: TimeInterval = 90
+    // MARK: Copy and paste again
 
-    // MARK: Paste again
+    /// The menu's "Copy": the last dictation, on the clipboard.
+    func copyLastDictation() {
+        do {
+            guard let text = try lastDictationText() else {
+                sayBetweenDictations(HUDCopy.nothingToCopy)
+                return
+            }
+            copyForUser(text, false)
+        } catch {
+            Log.app.error("Could not read the last dictation: \(error.localizedDescription, privacy: .public)")
+            sayBetweenDictations(HUDCopy.historyUnreadableForCopy)
+        }
+    }
+
+    private func lastDictationText() throws -> String? {
+        guard let queue = history ?? Database.queue else { throw DatabaseError(message: "not open") }
+        return try Database.lastDictationText(in: queue)
+    }
 
     /// The menu's "Paste again": the last dictation, into the app that was in front.
     func pasteAgain(into app: pid_t?) async {
         let text: String?
         do {
-            guard let queue = history ?? Database.queue else { throw DatabaseError(message: "not open") }
-            text = try Database.lastDictationText(in: queue)
+            text = try lastDictationText()
         } catch {
             Log.app.error("Could not read the last dictation: \(error.localizedDescription, privacy: .public)")
             sayBetweenDictations(HUDCopy.historyUnreadable)
@@ -1547,7 +1642,7 @@ final class DictationController {
                 // would undo that.
                 sayBetweenDictations(HUDCopy.sentence(error.localizedDescription))
             } else {
-                copyForUser(text)
+                copyForUser(text, inserter.isBesidePasswordField)
                 sayBetweenDictations(HUDCopy.insertFailed(error.localizedDescription, isPaste: false))
             }
         }
@@ -1558,12 +1653,15 @@ final class DictationController {
     private var overlayIsFree: Bool { hudPhase == .idle && !monitor.isRecording }
 
     /// A message that belongs to no dictation. It never replaces one's overlay, nor hides it later.
-    private func sayBetweenDictations(_ message: String) {
-        guard overlayIsFree else { return }
+    /// Returns whether it was said.
+    @discardableResult
+    private func sayBetweenDictations(_ message: String) -> Bool {
+        guard overlayIsFree else { return false }
         // Not the last dictation's app, mode or length.
         hudContext = HUDContext(notch: NotchGeometry.pointerScreen.flatMap(NotchGeometry.layout(for:)))
         show(.failed(message: message))
         hide(after: HUDCopy.rescueDuration)
+        return true
     }
 
     // MARK: Errors and history
@@ -1590,10 +1688,12 @@ final class DictationController {
         }
         var message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
+        var isCopied = false
         if let words, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !(error is InsertionError) {
-            copyForUser(words)
+            handBack(words, of: turn)
             message = HUDCopy.failedWithWordsCopied(message)
+            isCopied = true
         } else {
             message = HUDCopy.sentence(message)
         }
@@ -1603,6 +1703,7 @@ final class DictationController {
         // paste stale text into whatever is focused now.
         clearPending()
         show(.failed(message: message))
+        if isCopied { noteCopyIsSaid(of: turn) }
         // Secure input leaves the transcript on the clipboard, so that message needs longer.
         hide(after: HUDCopy.rescueDuration)
         Log.app.error("Dictation failed: \(message, privacy: .public)")
@@ -1638,8 +1739,11 @@ final class DictationController {
         )
     }
 
-    /// The card went away without being inserted.
+    /// The card went away without being inserted. Words said or dropped beside a password field are
+    /// not saved.
     private func recordCancelled(_ pending: Pending) {
+        notePasswordField(pending.turn)
+        guard !pending.turn.wasBesidePasswordField else { return }
         record(
             pending.turn,
             transcript: pending.transcript,
@@ -1652,8 +1756,10 @@ final class DictationController {
     }
 
     /// Another dictation started before this one had anything to show. What was said still goes to
-    /// history, because the recording is gone, unless a password field was in front.
+    /// history, because the recording is gone, unless a password field was seen beside it. After
+    /// pausing, one may have come up while the words were still being worked on.
     private func recordReplaced(_ turn: DictationTurn, said: String) {
+        notePasswordField(turn)
         guard !turn.isSaved, !turn.wasBesidePasswordField, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // What was said about a clip, a screenshot or a selection is an instruction. It is kept as what was
         // said, never as a result that "Paste again" could put into an app.
@@ -1787,56 +1893,23 @@ final class DictationController {
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
             }
-            guard !Task.isCancelled, let self else { return }
-            self.clearPending()
-            self.hud = .hidden
-            self.panel?.dismiss()
+            guard !Task.isCancelled else { return }
+            self?.hideNow()
         }
+    }
+
+    private func hideNow() {
+        revealTask?.cancel()
+        dismissTask?.cancel()
+        clearPending()
+        hud = .hidden
+        panel?.dismiss()
     }
 
     private func startMeter() {
         meterTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let locked = self.monitor.isLocked
-                self.hud = .listening(
-                    level: self.capture.currentLevel,
-                    seconds: self.elapsed,
-                    locked: locked,
-                    partial: self.current.livePartial,
-                    mode: self.current.pasteRead != nil ? .paste : self.current.editRead != nil ? .edit : .dictate,
-                    app: self.current.listeningApp
-                )
-                // Hands-free stops itself once the room goes quiet.
-                if HandsFreeSettings.shouldStop(locked: locked, silenceSeconds: self.capture.silenceSeconds, limit: self.silenceLimit) {
-                    self.monitor.reportSilenceTimeout()
-                }
-                // A tap-started session nobody is attending: dropped if it heard nothing at all,
-                // finished after a minute without new words even in tap-again mode.
-                if !self.heardSpeech, TapSessionGuard.heardSpeech(elapsed: self.elapsed, silenceSeconds: self.capture.silenceSeconds) {
-                    self.heardSpeech = true
-                }
-                switch TapSessionGuard.verdict(startedByTap: self.current.startSource.isPalm, elapsed: self.elapsed,
-                                               silenceSeconds: self.capture.silenceSeconds, heardSpeech: self.heardSpeech,
-                                               silenceLimit: self.silenceLimit) {
-                case .keep:
-                    break
-                case .cancelQuietStart:
-                    Log.app.info("Tap-started session heard nothing in \(Int(TapSessionGuard.quietStart), privacy: .public) s; dropped")
-                    self.monitor.reportQuietStart()
-                case .endIdle:
-                    Log.app.info("Tap-started session had no new words for \(Int(TapSessionGuard.idleEnd), privacy: .public) s; finishing")
-                    self.monitor.reportSilenceTimeout()
-                }
-                // A key-up that never arrives would otherwise record forever. Escape cannot
-                // rescue that under Secure Input, where key events are suppressed, so the
-                // ceiling is the only way out.
-                if self.elapsed >= self.maximumHold {
-                    Log.hotkey.error("Trigger held past \(self.maximumHold, privacy: .public)s; finishing")
-                    self.monitor.reportHoldTimeout()
-                }
-            }
+            MainActor.assumeIsolated { self?.meterTick() }
         }
         // Common modes, not the default one. While a menu is open or a window is being
         // dragged the main run loop is in tracking mode and a default-mode timer stops firing
@@ -1844,6 +1917,49 @@ final class DictationController {
         // the hold ceiling: the two things that end a dictation nobody is watching.
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
+    }
+
+    /// Thirty times a second while recording.
+    func meterTick() {
+        // A field that comes and goes is seen here and nowhere else.
+        notePasswordField(current)
+        let locked = monitor.isLocked
+        hud = .listening(
+            level: capture.currentLevel,
+            seconds: elapsed,
+            locked: locked,
+            partial: current.livePartial,
+            mode: current.pasteRead != nil ? .paste : current.editRead != nil ? .edit : .dictate,
+            app: current.listeningApp
+        )
+        // Hands-free stops itself once the room goes quiet.
+        if HandsFreeSettings.shouldStop(locked: locked, silenceSeconds: capture.silenceSeconds, limit: silenceLimit) {
+            monitor.reportSilenceTimeout()
+        }
+        // A tap-started session nobody is attending: dropped if it heard nothing at all,
+        // finished after a minute without new words even in tap-again mode.
+        if !heardSpeech, TapSessionGuard.heardSpeech(elapsed: elapsed, silenceSeconds: capture.silenceSeconds) {
+            heardSpeech = true
+        }
+        switch TapSessionGuard.verdict(startedByTap: current.startSource.isPalm, elapsed: elapsed,
+                                       silenceSeconds: capture.silenceSeconds, heardSpeech: heardSpeech,
+                                       silenceLimit: silenceLimit) {
+        case .keep:
+            break
+        case .cancelQuietStart:
+            Log.app.info("Tap-started session heard nothing in \(Int(TapSessionGuard.quietStart), privacy: .public) s; dropped")
+            monitor.reportQuietStart()
+        case .endIdle:
+            Log.app.info("Tap-started session had no new words for \(Int(TapSessionGuard.idleEnd), privacy: .public) s; finishing")
+            monitor.reportSilenceTimeout()
+        }
+        // A key-up that never arrives would otherwise record forever. Escape cannot
+        // rescue that under Secure Input, where key events are suppressed, so the
+        // ceiling is the only way out.
+        if elapsed >= maximumHold {
+            Log.hotkey.error("Trigger held past \(self.maximumHold, privacy: .public)s; finishing")
+            monitor.reportHoldTimeout()
+        }
     }
 
     private func stopMeter() {
