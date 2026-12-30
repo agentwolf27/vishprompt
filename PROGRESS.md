@@ -1003,3 +1003,20 @@ failures (0 unexpected)". On `a213000`, `make test`: "Executed 790 tests, with 2
 Not covered: nobody has tried either in the app. No test presses the menu item itself (the tests call
 the controller), and none pauses a short recording through the controller's own `stop()`. While a
 dictation has the overlay, a Copy that finds nothing still says nothing.
+
+## 2026-12-29 — Claude (VishPrompt lead session, Opus 5.6)
+
+Pausing while a dictation is being pasted, on top of `fix/menu-copy-and-pause-count`. If that paste
+then failed, nothing said so: the overlay was already gone. It now says the words were copied, also
+when a password field refuses them, when another window is in front, and for Smart Paste. It never
+covers a newer dictation's overlay or last message. Beside a password field the words are copied,
+marked private and kept out of History, as without a pause. Built by Opus 5.6. Reviewer (Opus, wrote
+none of it): first round two problems, both fixed; second round READY.
+
+Evidence: new tests against the old code, `make test-class C=OverlappingDictationsTests`: "Executed
+94 tests, with 7 failures (3 unexpected)", six tests. On `925b215`, `make test`: "Executed 797
+tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried it in the app. Two accepted dictations beside a password field that
+both fail within about three seconds of a pause can lose the first one's words. A failure while
+"cancelled" is showing is copied and saved, but not announced.
