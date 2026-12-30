@@ -1232,6 +1232,58 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(try rows().count, 0, "words handed back beside a password field were saved too")
     }
 
+    func testPausingWhileTranscribingSavesNothingWhenAPasswordFieldAppears() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    func testPausingWhileRewritingSavesNothingWhenAPasswordFieldAppears() async throws {
+        try await firstIsBeingRewritten()
+        controller.stop()
+        secureInput = true
+        compiler.release("The first thing.")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The last fraction of a second is transcribed only after pausing.
+    func testPausingInTheLastFractionOfASecondSavesNothingWhenAPasswordFieldAppears() async throws {
+        keyDown("First")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.finishCapture(modifiers: .shift)
+        controller.stop()
+        try await until("it is transcribing") { self.speech.waiting == 1 }
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+    }
+
+    /// Paused, and then another began: a field that has the keyboard now is beside that one.
+    func testWordsLeftByPausingAreKeptWhenTheFieldBelongsToTheNextOne() async throws {
+        keyDown("First")
+        controller.finish(samples: [1], modifiers: .shift)
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        keyDown("Second")
+        secureInput = true
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied + marked, [])
+    }
+
     func testAPasteThatFailsLateLeavesTheNewOnesMessageUp() async throws {
         try await firstIsAcceptedWithReturn()
         try await startSecond()
