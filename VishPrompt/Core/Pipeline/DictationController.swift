@@ -1726,8 +1726,10 @@ final class DictationController {
     }
 
     /// Another dictation started before this one had anything to show. What was said still goes to
-    /// history, because the recording is gone, unless a password field was seen beside it.
+    /// history, because the recording is gone, unless a password field was seen beside it. After
+    /// pausing, one may have come up while the words were still being worked on.
     private func recordReplaced(_ turn: DictationTurn, said: String) {
+        notePasswordField(turn)
         guard !turn.isSaved, !turn.wasBesidePasswordField, !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // What was said about a clip, a screenshot or a selection is an instruction. It is kept as what was
         // said, never as a result that "Paste again" could put into an app.
