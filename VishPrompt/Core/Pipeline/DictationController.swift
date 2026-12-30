@@ -55,6 +55,8 @@ final class DictationController {
     /// The dictation that pausing let go, until another one starts. The overlay is free for what
     /// became of its words, and a password field in front now is beside them.
     @ObservationIgnored private weak var pausedTurn: DictationTurn?
+    /// The last message that said a dictation's words are on the clipboard, and whose they were.
+    @ObservationIgnored private var saidCopied: (number: Int, message: HUDState)?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
     @ObservationIgnored private var activeWork: Task<Void, Never>?
@@ -525,6 +527,19 @@ final class DictationController {
         copyForUser(words, turn.wasBesidePasswordField || inserter.isBesidePasswordField)
     }
 
+    /// Call it once the overlay says that this dictation's words are on the clipboard.
+    private func noteCopyIsSaid(of turn: DictationTurn) {
+        saidCopied = (turn.number, hud)
+    }
+
+    /// The overlay says that a newer dictation's words are on the clipboard. An older one that
+    /// fails now leaves them there, because nothing could say that they had been replaced, and goes
+    /// to history instead. One that history would not get is copied all the same.
+    private func leavesNewerCopy(_ turn: DictationTurn, accepted: Bool) -> Bool {
+        guard let saidCopied, accepted || !turn.wasBesidePasswordField else { return false }
+        return saidCopied.number > turn.number && saidCopied.message == hud
+    }
+
     private func isCurrent(_ turn: DictationTurn) -> Bool { turn === current }
 
     /// Asked after every wait. Work can finish just as it is cancelled, and some of it takes no
@@ -853,7 +868,10 @@ final class DictationController {
                 )
                 // Pausing cancels this task too, but leaves nobody else the clipboard belongs to.
                 guard turn === pausedTurn || (isCurrent(turn) && !Task.isCancelled) else { return }
-                if say(HUDCopy.cancelledKept, about: turn) { handBack(transcript.text, of: turn) }
+                if say(HUDCopy.cancelledKept, about: turn) {
+                    handBack(transcript.text, of: turn)
+                    noteCopyIsSaid(of: turn)
+                }
             } catch where Self.isCancellation(error) || !isCurrent(turn) {
             } catch {
                 self.show(.cancelled)
@@ -1278,7 +1296,10 @@ final class DictationController {
         accepted: Bool = false
     ) async throws {
         do {
-            try await inserter.insert(compiled.text, strategy: destination.strategy, confirm: { [weak self] in
+            try await inserter.insert(compiled.text, strategy: destination.strategy, leavesCopy: { [weak self] in
+                turn.isKeptOffClipboard = self?.leavesNewerCopy(turn, accepted: accepted) ?? false
+                return !turn.isKeptOffClipboard
+            }, confirm: { [weak self] in
                 // Asked again at the last moment. Return pressed on the card is the user's word
                 // that this goes in; without it, a dictation that was replaced stays out.
                 if !accepted { try self?.checkCurrent(turn) }
@@ -1298,9 +1319,10 @@ final class DictationController {
             // own clip is still there, and replacing it would lose the thing they copied.
             // A dictation or an edit hands its text back. A Smart Paste leaves the user's clip.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { handBack(compiled.text, of: turn) }
+            let isCopied = !keepsClip && !leavesNewerCopy(turn, accepted: accepted)
+            if isCopied { handBack(compiled.text, of: turn) }
             let isSaid = say(HUDCopy.focusMoved(to: destination.displayName, isPaste: keepsClip), about: turn)
-            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip, isSaid: isSaid) {
+            if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .cancelled, sends: sends, paste: paste)
             }
             return
@@ -1308,17 +1330,19 @@ final class DictationController {
             if case .secureInputActive = error {
                 turn.wasBesidePasswordField = true
                 // `report` says it for the current dictation, and nothing for any other.
-                let isSaid = isCurrent(turn) || sayLate(HUDCopy.sentence(error.localizedDescription))
-                if savesHandedBack(turn, accepted: accepted, copied: true, isSaid: isSaid) {
+                let isCopied = !turn.isKeptOffClipboard
+                let isSaid = isCurrent(turn) || (isCopied && sayLate(HUDCopy.sentence(error.localizedDescription)))
+                if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
                     record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
                 }
                 throw error
             }
             // The paste itself failed. Hand the text back rather than losing it.
             let keepsClip = paste.map { !$0.isEdit } ?? false
-            if !keepsClip { handBack(compiled.text, of: turn) }
+            let isCopied = !keepsClip && !leavesNewerCopy(turn, accepted: accepted)
+            if isCopied { handBack(compiled.text, of: turn) }
             let isSaid = say(HUDCopy.insertFailed(error.localizedDescription, isPaste: keepsClip), about: turn)
-            if savesHandedBack(turn, accepted: accepted, copied: !keepsClip, isSaid: isSaid) {
+            if savesHandedBack(turn, accepted: accepted, copied: isCopied, isSaid: isSaid) {
                 record(turn, transcript: transcript, compiled: compiled, destination: destination, status: .failed, sends: sends, paste: paste)
             }
             return
@@ -1564,6 +1588,7 @@ final class DictationController {
             let keepsClip = pending.paste.map { !$0.isEdit } ?? false
             if !keepsClip { handBack(pending.compiled.text, of: pending.turn) }
             self.show(.failed(message: HUDCopy.previewExpired(isPaste: keepsClip)))
+            if !keepsClip { noteCopyIsSaid(of: pending.turn) }
             self.hide(after: HUDCopy.rescueDuration)
         }
     }
@@ -1661,10 +1686,12 @@ final class DictationController {
         }
         var message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         lastError = message
+        var isCopied = false
         if let words, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !(error is InsertionError) {
             handBack(words, of: turn)
             message = HUDCopy.failedWithWordsCopied(message)
+            isCopied = true
         } else {
             message = HUDCopy.sentence(message)
         }
@@ -1674,6 +1701,7 @@ final class DictationController {
         // paste stale text into whatever is focused now.
         clearPending()
         show(.failed(message: message))
+        if isCopied { noteCopyIsSaid(of: turn) }
         // Secure input leaves the transcript on the clipboard, so that message needs longer.
         hide(after: HUDCopy.rescueDuration)
         Log.app.error("Dictation failed: \(message, privacy: .public)")

@@ -95,16 +95,20 @@ final class Inserter {
     /// `confirm` is asked just before anything is changed; what it throws is thrown here, with
     /// the clipboard untouched. `onPosted` is called the moment the paste keystroke is sent,
     /// which is when the text lands: the clipboard restore after it is not latency the user feels.
+    ///
+    /// A password field refuses the text, and it stays on the clipboard unless `leavesCopy` says no:
+    /// then the clipboard keeps what it had.
     func insert(
         _ text: String,
         strategy: InsertionStrategy,
+        leavesCopy: @escaping @MainActor () -> Bool = { true },
         confirm: @escaping @MainActor () throws -> Void = {},
         onPosted: @escaping @MainActor () -> Void = {}
     ) async throws {
         let outcome: Result<Void, any Error> = await turns.take {
             do {
                 try confirm()
-                try await self.perform(text, strategy: strategy, confirm: confirm, onPosted: onPosted)
+                try await self.perform(text, strategy: strategy, leavesCopy: leavesCopy, confirm: confirm, onPosted: onPosted)
                 return .success(())
             } catch {
                 return .failure(error)
@@ -115,25 +119,22 @@ final class Inserter {
 
     /// Pastes `text` into the app `pid`, and nowhere else. The paste may wait for another one, and
     /// the user is free to switch apps meanwhile: then it throws `appChanged` and changes nothing.
-    ///
-    /// A password field refuses the paste and the words stay on the clipboard, unless `leavesCopy`
-    /// says no: then the clipboard keeps what the user had.
-    func paste(_ text: String, into pid: pid_t?, leavesCopy: (@MainActor () -> Bool)? = nil) async throws {
-        try await insert(text, strategy: .paste, confirm: { [frontApp, isTrusted, isSecureInput] in
+    func paste(_ text: String, into pid: pid_t?, leavesCopy: @escaping @MainActor () -> Bool = { true }) async throws {
+        try await insert(text, strategy: .paste, leavesCopy: leavesCopy, confirm: { [frontApp] in
             guard frontApp() == pid else { throw InsertionError.appChanged }
-            if let leavesCopy, !leavesCopy(), isTrusted(), isSecureInput() { throw InsertionError.secureInputActive }
         })
     }
 
     private func perform(
         _ text: String,
         strategy: InsertionStrategy,
+        leavesCopy: @MainActor () -> Bool,
         confirm: @MainActor () throws -> Void,
         onPosted: @MainActor () -> Void
     ) async throws {
         guard !text.isEmpty else { return }
         guard isTrusted() else { throw InsertionError.notTrusted }
-        try refusePasswordField(text)
+        try refusePasswordField(text, leavesCopy: leavesCopy)
 
         switch strategy {
         case .accessibility:
@@ -141,12 +142,12 @@ final class Inserter {
                 try insertViaAccessibility(text)
             } catch {
                 Log.insert.info("Accessibility insert refused; falling back to paste")
-                try await paste(text, chord: .commandV, confirm: confirm, onPosted: onPosted)
+                try await paste(text, chord: .commandV, leavesCopy: leavesCopy, confirm: confirm, onPosted: onPosted)
             }
         case .paste:
-            try await paste(text, chord: .commandV, confirm: confirm, onPosted: onPosted)
+            try await paste(text, chord: .commandV, leavesCopy: leavesCopy, confirm: confirm, onPosted: onPosted)
         case .pasteShiftInsert:
-            try await paste(text, chord: .shiftInsert, confirm: confirm, onPosted: onPosted)
+            try await paste(text, chord: .shiftInsert, leavesCopy: leavesCopy, confirm: confirm, onPosted: onPosted)
         case .typing:
             try type(text)
         }
@@ -155,9 +156,9 @@ final class Inserter {
     /// Throws if a password field has the keyboard. The words are left on the clipboard so the user
     /// can paste them, but marked so clipboard managers do not keep them: a Smart Paste can carry a
     /// secret the user copied, and the entry would otherwise outlive the moment.
-    private func refusePasswordField(_ text: String) throws {
+    private func refusePasswordField(_ text: String, leavesCopy: @MainActor () -> Bool) throws {
         guard isSecureInput() else { return }
-        TextRescue.copy(text, to: pasteboard, concealed: true)
+        if leavesCopy() { TextRescue.copy(text, to: pasteboard, concealed: true) }
         throw InsertionError.secureInputActive
     }
 
@@ -195,6 +196,7 @@ final class Inserter {
     private func paste(
         _ text: String,
         chord: PasteChord,
+        leavesCopy: @MainActor () -> Bool,
         confirm: @MainActor () throws -> Void,
         onPosted: @MainActor () -> Void
     ) async throws {
@@ -202,7 +204,7 @@ final class Inserter {
         // Nothing waits between here and the keystroke. A password field may have taken the keyboard
         // during the wait.
         try confirm()
-        try refusePasswordField(text)
+        try refusePasswordField(text, leavesCopy: leavesCopy)
 
         let pasteboard = self.pasteboard
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
@@ -220,9 +222,10 @@ final class Inserter {
             try await postPasteChord(chord)
         } catch {
             // The clipboard has already been cleared at this point. Failing without putting the
-            // user's own content back would silently destroy whatever they had copied.
-            snapshot.restore(to: pasteboard)
-            Log.insert.error("Paste chord failed; clipboard restored: \(error.localizedDescription, privacy: .public)")
+            // user's own content back would silently destroy whatever they had copied. Anything put
+            // there since is newer, and stays.
+            if pasteboard.changeCount == ourChangeCount { snapshot.restore(to: pasteboard) }
+            Log.insert.error("Paste chord failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
         let postedAt = ContinuousClock.now

@@ -49,6 +49,9 @@ final class DictationTurn {
     /// dropped. If nobody accepted them they are not saved, and a copy handed back is marked as
     /// secret.
     var wasBesidePasswordField = false
+    /// A password field refused these words, and they were not left on the clipboard because the
+    /// overlay was saying it holds a newer dictation's.
+    var isKeptOffClipboard = false
     /// It has its history row. Each dictation gets one at most.
     var isSaved = false
 }
