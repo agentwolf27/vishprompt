@@ -1303,6 +1303,73 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(shortCancels, 0)
     }
 
+    func testPausingWhileACancelledRecordingIsTranscribedSaysItWasKept() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        XCTAssertEqual(controller.hud, .hidden)
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+    }
+
+    /// Pause, Resume, Pause, all before the words are ready.
+    func testPausingTwiceStillSaysACancelledRecordingWasKept() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        controller.stop()
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, ["the old words"])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
+    }
+
+    func testACancelledRecordingIsNotKeptWhenAPasswordFieldAppearsAfterPausing() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        secureInput = true
+        speech.release("the old words")
+        await settle(0.3)
+        XCTAssertEqual(try rows().count, 0, "words were saved beside a password field")
+        XCTAssertEqual(copied + marked, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// The clipboard belongs to the newer one, even once it has left the screen.
+    func testACancelledRecordingLeftByPausingStaysOffTheClipboardOnceAnotherHasRun() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        try await startSecond()
+        speech.releaseLatest("the new words")
+        try await until("the second has come and gone") { try self.rows().count == 1 && self.controller.hud == .hidden }
+        speech.release("the old words")
+        try await firstIsKept("the old words", of: 2)
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .hidden)
+    }
+
+    /// Nothing is copied unless the overlay can say so.
+    func testACancelledRecordingLeftByPausingLeavesAnotherMessageUp() async throws {
+        keyDown("First")
+        controller.keepCancelled([1])
+        try await until("the first is transcribing") { self.speech.waiting == 1 }
+        controller.stop()
+        controller.copyLastDictation()
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+        speech.release("the old words")
+        try await firstIsKept("the old words")
+        XCTAssertEqual(copied, [])
+        XCTAssertEqual(controller.hud, .failed(message: HUDCopy.nothingToCopy))
+    }
+
     func testPausingWithNothingInProgressSaysNothing() {
         let actions = Mutex<[HotkeyAction]>([])
         HotkeyMonitor { action in actions.withLock { $0.append(action) } }.stop()
