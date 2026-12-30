@@ -55,7 +55,8 @@ final class DictationController {
     /// The dictation that pausing let go, until another one starts. The overlay is free for what
     /// became of its words, and a password field in front now is beside them.
     @ObservationIgnored private weak var pausedTurn: DictationTurn?
-    /// The last message that said a dictation's words are on the clipboard, and whose they were.
+    /// The last message to say that a dictation's words were copied before any paste was tried, or
+    /// after its rewrite failed, and whose they were.
     @ObservationIgnored private var saidCopied: (number: Int, message: HUDState)?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
@@ -536,7 +537,8 @@ final class DictationController {
     /// fails now leaves them there, because nothing could say that they had been replaced, and goes
     /// to history instead. One that history would not get is copied all the same.
     private func leavesNewerCopy(_ turn: DictationTurn, accepted: Bool) -> Bool {
-        guard let saidCopied, accepted || !turn.wasBesidePasswordField else { return false }
+        guard let saidCopied, (history ?? Database.queue) != nil,
+              accepted || !turn.wasBesidePasswordField else { return false }
         return saidCopied.number > turn.number && saidCopied.message == hud
     }
 
