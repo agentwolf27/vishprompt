@@ -1326,6 +1326,17 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(controller.hud, .failed(message: HUDCopy.cancelledKept))
     }
 
+    /// Without history the clipboard is the only place left for the older words.
+    func testAPasteThatFailsLateIsCopiedWhenThereIsNoHistory() async throws {
+        history = nil
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3))
+        try await firstIsAcceptedWithReturn()
+        try await secondIsKeptAndCopied()
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await until("the old words are copied") { self.copied == ["the new words", "the old words"] }
+        XCTAssertEqual(marked, [])
+    }
+
     /// Beside a password field accepted words are saved only if the clipboard does not have them.
     func testAnAcceptedPasteBesideAPasswordFieldThatIsNotCopiedIsSaved() async throws {
         secureInput = true
@@ -1387,7 +1398,7 @@ final class OverlappingDictationsTests: XCTestCase {
     }
 
     func testAPasteThatFailsLateLeavesTheWordsOfACardThatTimedOut() async throws {
-        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3), previewLifetime: 1)
+        build(policy: PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3), previewLifetime: 2)
         try await firstIsAcceptedWithReturn()
         keyDown("Second", source: .palmDouble)
         controller.finish(samples: [2], modifiers: .shift)
