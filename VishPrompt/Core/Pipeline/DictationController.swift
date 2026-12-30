@@ -1353,9 +1353,9 @@ final class DictationController {
     }
 
     /// For a dictation that another has replaced, or that pausing let go. What a newer one is
-    /// showing stays, its last message included.
+    /// showing stays, its last message included, unless that is only "Cancelled".
     private func sayLate(_ message: String) -> Bool {
-        hud == .hidden && sayBetweenDictations(message)
+        (hud == .hidden || hud == .cancelled) && sayBetweenDictations(message)
     }
 
     // MARK: Preview keys
