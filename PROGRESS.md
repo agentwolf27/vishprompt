@@ -1040,3 +1040,26 @@ pausing. Two older gaps the reviewer found, left alone: an ordinary dictation st
 at the pause is saved in History even if a password field comes up before its words are ready; and an
 older paste that fails while "kept and copied" is showing replaces those words on the clipboard
 without saying so (both are in History).
+
+## 2026-12-30 — Claude (VishPrompt lead session, Opus 5.6)
+
+The two older gaps in the entry above, on top of `fix/escape-then-pause`. Pausing while a dictation is
+being transcribed or rewritten no longer saves its words if a password field has come up by the time
+they are ready. And an older paste that fails while a message says a newer recording was copied now
+leaves the newer words on the clipboard; the older ones go to History. With no history open, the older
+words are copied as before, since they would otherwise be lost. A failed paste also no longer puts the
+old clipboard back over something copied since. Built by Opus 5.6. Reviewer (Opus, wrote none of it, by
+reading only): READY, with the no-history case to guard; READY again after that fix.
+
+Evidence: new tests against the old code, `make test-class C=OverlappingDictationsTests`: "Executed
+111 tests, with 9 failures (0 unexpected)"; `make test-class C=InserterTests`: "Executed 14 tests,
+with 1 failure (0 unexpected)". The no-history test against `1fe3878`: "Executed 112 tests, with 1
+failure (1 unexpected)". Three other new tests are guards and pass on the old code. On `b371937`,
+`make test`: "Executed 817 tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD
+SUCCEEDED **".
+
+Not covered: nobody has tried either in the app. A password field that comes and goes before the words
+are ready is not noticed. Once the message about the newer words has gone, or a third dictation has
+taken its place, an older failure still replaces them on the clipboard. If history is open but saving
+fails, the older words are lost. An older edit or Smart Paste kept off the clipboard is saved with
+secrets removed. Two failed dictations beside a password field: left alone, Vish's choice.
