@@ -15,6 +15,15 @@ final class InserterTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private struct FailingPoster: KeyEventPosting {
+        let before: () -> Void
+        func postChord(key: CGKeyCode, flags: CGEventFlags) async throws {
+            before()
+            throw InsertionError.eventCreationFailed
+        }
+    }
+
     private var pasteboard: NSPasteboard!
     private var poster: RecordingPoster!
     private let fastRestore = PasteRestorePolicy(receiptTimeout: 0.05, quietPeriod: 0.01, maximumWait: 0.3)
@@ -213,6 +222,35 @@ final class InserterTests: XCTestCase {
                             isTrusted: { true }, isSecureInput: { false }, modifiersHeld: { [] }, frontApp: { 1 })
         try await open.paste("the next one", into: 1)
         XCTAssertEqual(poster.chords.count, 1)
+    }
+
+    /// Something new was copied while the keystroke was being sent. Giving back the older copy would
+    /// throw it away.
+    func testAFailedPasteLeavesANewerCopyAlone() async {
+        pasteboard.setString("the user's own copy", forType: .string)
+        let failing = FailingPoster { [pasteboard] in
+            pasteboard?.clearContents()
+            pasteboard?.setString("copied meanwhile", forType: .string)
+        }
+        await failToPaste(with: failing)
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied meanwhile")
+    }
+
+    func testAFailedPasteGivesTheClipboardBack() async {
+        pasteboard.setString("the user's own copy", forType: .string)
+        await failToPaste(with: FailingPoster {})
+        XCTAssertEqual(pasteboard.string(forType: .string), "the user's own copy")
+    }
+
+    private func failToPaste(with poster: FailingPoster) async {
+        let failing = Inserter(policy: fastRestore, pasteboard: pasteboard, poster: poster,
+                               isTrusted: { true }, isSecureInput: { false }, modifiersHeld: { [] })
+        do {
+            try await failing.insert("dictated words", strategy: .paste)
+            XCTFail("expected eventCreationFailed")
+        } catch {
+            XCTAssertEqual((error as? InsertionError).map { "\($0)" }, "eventCreationFailed")
+        }
     }
 
     func testUntrustedPostsNothing() async {
