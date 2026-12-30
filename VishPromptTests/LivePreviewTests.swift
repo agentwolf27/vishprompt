@@ -116,7 +116,7 @@ final class LivePreviewTests: XCTestCase {
 
     private func controller() -> DictationController {
         DictationController(
-            surroundings: .init(capture: capture, streaming: preview, copyForUser: { _ in }, showsOverlay: false)
+            surroundings: .init(capture: capture, streaming: preview, copyForUser: { _, _ in }, showsOverlay: false)
         )
     }
 
