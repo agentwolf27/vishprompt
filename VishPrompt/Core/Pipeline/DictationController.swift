@@ -52,6 +52,9 @@ final class DictationController {
 
     /// The dictation the overlay belongs to. Replaced at every key-down.
     @ObservationIgnored private(set) var current = DictationTurn()
+    /// The dictation that pausing let go, until another one starts. The overlay is free for what
+    /// became of its words, and a password field in front now is beside them.
+    @ObservationIgnored private weak var pausedTurn: DictationTurn?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var dismissTask: Task<Void, Never>?
     @ObservationIgnored private var activeWork: Task<Void, Never>?
@@ -251,6 +254,8 @@ final class DictationController {
         monitor.stop()
         if !isRecording {
             letGo()
+            // Not when pausing again with nothing started since.
+            if current.startedAt != nil { pausedTurn = current }
             current = DictationTurn()
             // The one started ahead for a Smart Paste or an edit; no longer current, it won't end it.
             CLIPrespawner.shared.discard()
@@ -503,6 +508,7 @@ final class DictationController {
         turn.recordedIdentity = AppIdentity.make(frontmost)
         turn.listeningApp = app
         current = turn
+        pausedTurn = nil
         notePasswordField(turn)
     }
 
@@ -510,7 +516,7 @@ final class DictationController {
     /// now. A field seen once counts, however briefly: what was said beside it can't be told apart
     /// from the rest. An older dictation is left as it is, because the field belongs to the newer.
     private func notePasswordField(_ turn: DictationTurn) {
-        if isCurrent(turn), inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
+        if isCurrent(turn) || turn === pausedTurn, inserter.isBesidePasswordField { turn.wasBesidePasswordField = true }
     }
 
     /// Gives back words that were not inserted, on the clipboard. Beside a password field they are
@@ -845,10 +851,9 @@ final class DictationController {
                     status: .cancelled,
                     sends: turn.sends
                 )
-                guard isCurrent(turn), !Task.isCancelled else { return }
-                handBack(transcript.text, of: turn)
-                self.show(.failed(message: HUDCopy.cancelledKept))
-                self.hide(after: HUDCopy.rescueDuration)
+                // Pausing cancels this task too, but leaves nobody else the clipboard belongs to.
+                guard turn === pausedTurn || (isCurrent(turn) && !Task.isCancelled) else { return }
+                if say(HUDCopy.cancelledKept, about: turn) { handBack(transcript.text, of: turn) }
             } catch where Self.isCancellation(error) || !isCurrent(turn) {
             } catch {
                 self.show(.cancelled)
@@ -1339,7 +1344,7 @@ final class DictationController {
         return accepted && !(copied && isSaid)
     }
 
-    /// Says why a dictation's words did not go in, and returns whether it could.
+    /// Says what became of a dictation's words, and returns whether it could.
     private func say(_ message: String, about turn: DictationTurn) -> Bool {
         guard isCurrent(turn) else { return sayLate(message) }
         show(.failed(message: message))
