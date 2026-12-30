@@ -1244,6 +1244,25 @@ final class OverlappingDictationsTests: XCTestCase {
         XCTAssertEqual(controller.hud, message)
     }
 
+    /// "Cancelled" is about the newer one, which is over. That the clipboard changed matters more.
+    func testAPasteThatFailsWhileTheNextOneSaysCancelledSaysSo() async throws {
+        try await firstIsAcceptedWithReturn()
+        keyDown("Second")
+        capture.beginAccumulating()
+        speak(0.1)
+        controller.handle(.discardCapture(reason: .escape))
+        XCTAssertEqual(controller.hud, .cancelled)
+        poster.gate.open(InsertionError.eventCreationFailed)
+        try await firstIsKept("the old words", as: .failed)
+        XCTAssertEqual(copied, ["the old words"])
+        let message = HUDState.failed(message: HUDCopy.insertFailed(
+            InsertionError.eventCreationFailed.localizedDescription, isPaste: false
+        ))
+        XCTAssertEqual(controller.hud, message)
+        await settle(0.9)
+        XCTAssertEqual(controller.hud, message, "hidden when \"Cancelled\" would have been")
+    }
+
     func testASmartPasteThatFailsAfterPausingSaysTheClipIsStillThere() async throws {
         try await firstIsASmartPaste()
         generator.release(.success("the clip as a list"))
