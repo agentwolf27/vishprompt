@@ -24,7 +24,7 @@ struct MenuBarView: View {
         Button("Open VishPrompt…") { state.showHistory() }
             .keyboardShortcut("y", modifiers: .command)
         Menu("Last dictation") {
-            Button("Copy") { MenuModel.copyLastDictation() }
+            Button("Copy") { MenuModel.copyLastDictation(with: state.dictation) }
             Button("Paste again") { MenuModel.pasteLastDictation(with: state.dictation) }
         }
 
@@ -57,14 +57,11 @@ enum MenuModel {
         }
     }
 
-    /// The last dictation's text, from history.
-    static func lastDictation() -> String? {
-        guard let queue = Database.queue else { return nil }
-        return try? Database.lastDictationText(in: queue)
-    }
-
-    static func copyLastDictation() {
-        guard let text = lastDictation() else { return }
+    /// The overlay that says why nothing was copied belongs to the controller, which exists from
+    /// launch. Without one the words are still copied, but nothing can say why they were not.
+    static func copyLastDictation(with dictation: DictationController?) {
+        if let dictation { return dictation.copyLastDictation() }
+        guard let queue = Database.queue, let text = try? Database.lastDictationText(in: queue) else { return }
         TextRescue.copy(text)
     }
 

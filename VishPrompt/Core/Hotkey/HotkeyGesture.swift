@@ -25,6 +25,8 @@ enum HotkeyEvent: Equatable, Sendable {
     case triggerDown(at: TimeInterval, modifiers: GestureModifiers)
     case triggerUp(at: TimeInterval, modifiers: GestureModifiers)
     case escape
+    /// Dictation was paused, or VishPrompt is quitting.
+    case paused
     /// Silence ran long enough to end a hands-free session.
     case silenceTimeout
     /// A tap-started session heard nothing in its first seconds: drop it silently.
@@ -82,6 +84,9 @@ enum HotkeyAction: Equatable, Sendable {
 enum DiscardReason: String, Equatable, Sendable {
     case tooShort
     case escape
+    /// Dictation was paused while recording. Kept or dropped as Escape would, but the user
+    /// cancelled nothing.
+    case paused
     case resynchronise
     /// The key was held past the safety ceiling, so the key-up was probably never delivered.
     case tooLong
@@ -175,6 +180,8 @@ struct HotkeyGesture: Sendable {
             handleUp(at: at, modifiers: modifiers)
         case .escape:
             cancel(reason: .escape)
+        case .paused:
+            cancel(reason: .paused)
         case .silenceTimeout:
             handleSilence()
         case .quietStart:

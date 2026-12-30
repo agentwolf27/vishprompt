@@ -45,8 +45,9 @@ final class DictationTurn {
     /// Where it was headed, once known, and what it was rewritten to, if that finished.
     var destination: Destination?
     var compiled: CompiledPrompt?
-    /// A password field had the keyboard when these words were finished or dropped. If nobody
-    /// accepted them, they are not saved.
+    /// A password field had the keyboard at some moment while these words were said, finished or
+    /// dropped. If nobody accepted them they are not saved, and a copy handed back is marked as
+    /// secret.
     var wasBesidePasswordField = false
     /// It has its history row. Each dictation gets one at most.
     var isSaved = false
