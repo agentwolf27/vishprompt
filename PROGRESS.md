@@ -1020,3 +1020,23 @@ tests, with 23 tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDE
 Not covered: nobody has tried it in the app. Two accepted dictations beside a password field that
 both fail within about three seconds of a pause can lose the first one's words. A failure while
 "cancelled" is showing is copied and saved, but not announced.
+
+## 2026-12-30 — Claude (VishPrompt lead session, Opus 5.6)
+
+Two gaps in what the app says, on top of `fix/failed-paste-after-pause`. Escape on a recording over
+30 seconds, then pausing while it was transcribed, saved the words but neither copied them nor said
+so; it now does both, unless another dictation has started since or another message is up. A password
+field that comes up after the pause now keeps those words out of History too. And a paste that fails
+while the next dictation says "Cancelled" is now announced, which closes the last gap in the entry of
+2026-12-29. Built by Opus 5.6. Reviewer (Opus, wrote none of it, by reading only): READY.
+
+Evidence: new tests against the old controller, `make test-class C=OverlappingDictationsTests`:
+"Executed 100 tests, with 7 failures (0 unexpected)", four tests; the other two new ones guard
+against copying too much and pass there too. On `edb3a08`, `make test`: "Executed 803 tests, with 23
+tests skipped and 0 failures"; `make release`: "** BUILD SUCCEEDED **".
+
+Not covered: nobody has tried either in the app, and no test goes from a real Escape through to
+pausing. Two older gaps the reviewer found, left alone: an ordinary dictation still being transcribed
+at the pause is saved in History even if a password field comes up before its words are ready; and an
+older paste that fails while "kept and copied" is showing replaces those words on the clipboard
+without saying so (both are in History).
